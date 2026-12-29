@@ -15,7 +15,7 @@ jobs:
   # installed on a stock iPhone as-is and it is not an App Store submission.
   unsigned-ipa:
     name: Build unsigned IPA (macOS runner)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -84,7 +84,7 @@ jobs:
   # and the job finishes green without producing anything.
   signed-ipa:
     name: Build signed IPA (if signing secrets are configured)
-    runs-on: macos-14
+    runs-on: macos-15
     needs: unsigned-ipa
     env:
       HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_MOBILEPROVISION_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
