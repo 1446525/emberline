@@ -2076,7 +2076,7 @@ export class Game {
   // Ambient population & events
   // ===========================================================================
 
-  private pickCitySidewalkSpot(cx: number, cz: number, out: { x: number; z: number }, minDist = 0, px = cx, pz = cz): boolean {
+  private pickCitySidewalkSpot(cx: number, cz: number, out: { x: number; z: number }, minDist = 0, px = cx, pz = cz, maxDist = 0): boolean {
     const bi = Math.floor((cx - CITY.x0) / CITY.step);
     const bj = Math.floor((cz - CITY.z0) / CITY.step);
     for (let attempt = 0; attempt < 40; attempt++) {
@@ -2096,7 +2096,9 @@ export class Game {
       else if (side === 1) { x = lerp(b.minX + 4, b.maxX - 4, t); z = b.maxZ - inset; }
       else if (side === 2) { x = b.minX + inset; z = lerp(b.minZ + 4, b.maxZ - 4, t); }
       else { x = b.maxX - inset; z = lerp(b.minZ + 4, b.maxZ - 4, t); }
-      if (minDist > 0 && Math.hypot(x - px, z - pz) < minDist) continue;
+      const pickD = Math.hypot(x - px, z - pz);
+      if (minDist > 0 && pickD < minDist) continue;
+      if (maxDist > 0 && pickD > maxDist) continue;
       // Do not place a ped inside a building footprint or prop.
       const res = this.collision.resolveCircle(x, z, 0.4, 0.4, 1.7);
       if (res.hit) {
@@ -2202,7 +2204,10 @@ export class Game {
     if (regionAt(p.x, p.z) !== 'city') return;
     const out = { x: 0, z: 0 };
     const kind: 'mugging' | 'stranded' = Math.random() < 0.55 ? 'mugging' : 'stranded';
-    if (!this.pickCitySidewalkSpot(p.x, p.z, out, 38, p.x, p.z)) return;
+    // Try a few picks that are both out of sight-distance (38 m) and inside the 92 m event radius.
+    let picked = false;
+    for (let i = 0; i < 5 && !picked; i++) picked = this.pickCitySidewalkSpot(p.x, p.z, out, 38, p.x, p.z, 92);
+    if (!picked) return;
     const d = Math.hypot(out.x - p.x, out.z - p.z);
     if (d > 92) return;
     if (kind === 'mugging') {

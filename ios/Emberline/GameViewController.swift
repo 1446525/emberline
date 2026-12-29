@@ -77,7 +77,50 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         webView.loadHTMLString(html, baseURL: nil)
     }
 
+    // MARK: - Launch smoke test (CI only)
+
+    // The simulator smoke job starts the app with `-EmberlineSmokeTest 1`. In that mode the controller
+    // logs whether the web bundle booted, calls the game's public debug API to start a new game, and
+    // reports readiness every two seconds. Normal launches never run this code.
+    private var smokeTimer: Timer?
+    private var smokeTicks = 0
+
+    private func startSmokeTestIfRequested() {
+        guard UserDefaults.standard.bool(forKey: "EmberlineSmokeTest") else { return }
+        NSLog("[EMBERLINE] smoke test enabled")
+        smokeTimer?.invalidate()
+        smokeTicks = 0
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] t in
+            guard let self = self else { t.invalidate(); return }
+            self.smokeTicks += 1
+            let js = "(() => { try {"
+                + " if (!window.__smokeStarted && window.__EMBER__ && !window.__EMBER__.ready()) { window.__smokeStarted = true; window.__EMBER__.start(); }"
+                + " const s = window.__EMBER__ ? window.__EMBER__.state() : null;"
+                + " const fatal = document.querySelector('.fatal-error');"
+                + " return JSON.stringify({ tick: \(self.smokeTicks), ember: !!window.__EMBER__, ready: s ? !!s.ready : false, state: s ? s.state : null, phase: window.__smokeStarted ? 'started' : 'boot', errors: s && s.errors ? s.errors.slice(0, 3) : [], fatal: fatal ? fatal.textContent : null });"
+                + " } catch (e) { return 'JS_ERROR ' + e; } })()"
+            self.webView.evaluateJavaScript(js) { result, error in
+                if let error = error {
+                    NSLog("[EMBERLINE] smoke %d error: %@", self.smokeTicks, String(describing: error))
+                } else {
+                    NSLog("[EMBERLINE] smoke %d: %@", self.smokeTicks, String(describing: result ?? "nil"))
+                }
+            }
+            if self.smokeTicks >= 30 { t.invalidate() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        smokeTimer = timer
+    }
+
     // MARK: - WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let js = "JSON.stringify({ title: document.title, ember: !!window.__EMBER__, fatal: (document.querySelector('.fatal-error') || {}).textContent || null })"
+        webView.evaluateJavaScript(js) { result, error in
+            NSLog("[EMBERLINE] didFinish: %@ (error: %@)", String(describing: result ?? "nil"), String(describing: error))
+        }
+        startSmokeTestIfRequested()
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else {
