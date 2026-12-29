@@ -1,0 +1,24 @@
+name: Docs sync
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch and commit docs archive
+        run: |
+          set -euo pipefail
+          URL='https://tmpfiles.org/dl/1798571086.c10bd64efcf65f08/wWANpLMr2hxx/docs.tar.xz'
+          curl -fsSL --retry 4 --retry-delay 5 -A 'emberline-docs-sync/1.0' -o /tmp/docs.tar.xz ${URL}
+          echo '15f9fa2e8520271f226529a40a177218f2dfee7b095a59a45120d752415267bf  /tmp/docs.tar.xz' | sha256sum -c -
+          tar -xJf /tmp/docs.tar.xz -C .
+          git status --short
+          git config user.name 'Emberline Studio'
+          git config user.email 'emberline@users.noreply.github.com'
+          git add README.md docs/QA_REPORT.md docs/CHECKLIST.md docs/BUILD_IOS.md .gitignore
+          git commit -m 'Docs: record verified CI and unsigned IPA build results'
+          git push origin HEAD:main
