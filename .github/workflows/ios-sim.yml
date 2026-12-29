@@ -1,0 +1,59 @@
+name: iOS Simulator Smoke
+
+# Builds for the iOS Simulator on a macOS runner, boots an iPhone simulator, installs and launches the app
+# with -EmberlineSmokeTest 1 (GameViewController logs bundle boot and game readiness), then runs
+# ios/simulator-smoke.py. Evidence (screenshots, app log, summary, build log) is uploaded as the artifact
+# Emberline-simulator-smoke. The job fails unless the process stays up and the game reports ready:true.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - 'src/**'
+      - 'public/**'
+      - 'scripts/build.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/ios-sim.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator-smoke:
+    name: Build and launch app in iOS Simulator (macOS runner)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: brew install xcodegen
+      - run: npm ci
+      - run: npm run build:ios
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Build app for iOS Simulator
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project Emberline.xcodeproj -scheme Emberline -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build-simulator.log
+      - name: Boot simulator, install, launch and capture evidence
+        working-directory: ios
+        run: python3 simulator-smoke.py
+      - name: Upload simulator evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Emberline-simulator-smoke
+          path: |
+            ios/simulator-*.png
+            ios/simulator-log.txt
+            ios/simulator-smoke-summary.txt
+            ios/build-simulator.log
+          if-no-files-found: warn
+          retention-days: 30
