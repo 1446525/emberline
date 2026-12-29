@@ -1,7 +1,7 @@
 name: Bootstrap import
 
 # Temporary workflow: downloads the verified EMBERLINE 1.0.0 source archive, extracts it over the repository,
-# regenerates the app icon, and commits the real source tree. It deletes itself in the same commit.
+# regenerates the app icon, and commits the real source tree. Workflow YAML files are installed separately.
 on:
   push:
     branches: [main]
@@ -40,9 +40,14 @@ jobs:
       - name: Commit imported source tree
         run: |
           set -euo pipefail
-          rm -f .github/workflows/bootstrap.yml
+          # The job's GITHUB_TOKEN may not create workflow files, so keep .github/workflows untouched here.
+          mkdir -p /tmp/wf-stash
+          for f in ci.yml ios.yml; do
+            if [ -f ".github/workflows/$f" ]; then mv ".github/workflows/$f" "/tmp/wf-stash/$f"; fi
+          done
           git config user.name 'Emberline Studio'
           git config user.email 'emberline@users.noreply.github.com'
           git add -A
-          git commit -m 'Import EMBERLINE 1.0.0 source, iOS project, CI and docs'
+          git commit -m 'Import EMBERLINE 1.0.0 source, iOS project and docs'
+          git show --stat --oneline HEAD | tail -5
           git push origin HEAD:main
