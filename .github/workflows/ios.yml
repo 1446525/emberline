@@ -9,17 +9,13 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: ios-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   # Always runs on macOS: produces a real, device-SDK (arm64) Emberline.app packaged as an UNSIGNED .ipa.
   # An unsigned IPA can be sideloaded only after the user re-signs it (see docs/SIGNING.md). It cannot be
   # installed on a stock iPhone as-is and it is not an App Store submission.
   unsigned-ipa:
     name: Build unsigned IPA (macOS runner)
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -88,7 +84,7 @@ jobs:
   # and the job finishes green without producing anything.
   signed-ipa:
     name: Build signed IPA (if signing secrets are configured)
-    runs-on: macos-15
+    runs-on: macos-14
     needs: unsigned-ipa
     env:
       HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_MOBILEPROVISION_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
