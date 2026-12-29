@@ -1,0 +1,12 @@
+name: Mac scheduling probe 2
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  probe:
+    name: Probe checkout
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers
+      - run: xcodebuild -version
