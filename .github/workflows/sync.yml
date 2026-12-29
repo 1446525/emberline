@@ -21,19 +21,18 @@ jobs:
       - name: Fetch, verify and commit
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/sync.tar.xz 'https://tmpfiles.org/dl/1798578437.a797e8558abc0efd/wDA2pdJOG8ca/sync.tar.xz'
-          echo 'f7fb68c3de2aec98c4b59d356e91d2609ba32e9357e696e0686f1504a20bd124  /tmp/sync.tar.xz' | sha256sum -c -
+          curl -fsSL -o /tmp/sync.tar.xz 'https://tmpfiles.org/dl/1798578613.625f07694d33e892/w2AJp9Jgp2lo/sync2.tar.xz'
+          echo '12cd34be6b9bf5c1732de70224f7397c782877b117077fab3fc0a6e00853bdd7  /tmp/sync.tar.xz' | sha256sum -c -
           rm -rf /tmp/sync-in && mkdir -p /tmp/sync-in
           tar -xJf /tmp/sync.tar.xz -C /tmp/sync-in
-          cp /tmp/sync-in/ios/Emberline/GameViewController.swift ios/Emberline/GameViewController.swift
-          cp /tmp/sync-in/src/game/game.ts src/game/game.ts
+          cp /tmp/sync-in/ios/simulator-smoke.py ios/simulator-smoke.py
           cp /tmp/sync-in/scripts/qa-deep.mjs scripts/qa-deep.mjs
           git config user.name 'emberline-bot'
           git config user.email 'emberline-bot@users.noreply.github.com'
-          git add ios/Emberline/GameViewController.swift src/game/game.ts scripts/qa-deep.mjs
+          git add ios/simulator-smoke.py scripts/qa-deep.mjs
           if git diff --cached --quiet; then
             echo 'Nothing to commit'
             exit 0
           fi
-          git commit -m 'iOS: add WKWebView smoke-test hook; fix random event picker radius; add deep QA driver'
+          git commit -m 'CI: add simulator smoke script; make deep QA garage and melee checks deterministic'
           git push
