@@ -14,6 +14,8 @@ Date: 2026-12-29. Environment: Linux container, Node.js 24, headless Chromium (P
 | iOS staging | `npm run build:ios` | pass — `ios/Emberline/web/{index.html,app.js,app.css,version.json,assets}` |
 | Info.plist validation | `python3 plistlib.load` | pass |
 | App icon generation | `python3 scripts/make-icon.py` | 1024×1024 RGB PNG (no alpha), 110 kB |
+| Unsigned iOS build (GitHub Actions, `macos-26` runner, macOS 26.7.3, Xcode 26.6) | `ios.yml` → `unsigned-ipa` job, [run 52585306116](https://github.com/1446525/emberline/actions/runs/52585306116) (commit `5ebd8a5`, 2026-12-29 18:40–18:41 UTC) | **pass** — all 11 executed steps succeeded: `xcodegen generate`, `xcodebuild -sdk iphoneos` (log: `** BUILD SUCCEEDED **`), packaged `Emberline-unsigned.ipa` (653,142 bytes, SHA-256 `f63bba989a763756c7c4973f560aaafe48410d680935936e65e232758c89a73f`), uploaded artifact `Emberline-unsigned-ipa` (id 18170644995, 660,108 bytes, digest `3c3063cf…`) |
+| Inspect unsigned IPA | unzip + `file` + `plistlib` | pass — `Payload/Emberline.app/Emberline` is a Mach-O 64-bit arm64 executable; Info.plist: `com.portcaligo.emberline`, `DTPlatformName=iphoneos`, `DTSDKName=iphoneos26.5`, `MinimumOSVersion=15.0`, landscape-only, `UIRequiredDeviceCapabilities=[arm64]`; contains `AppIcon60x60@2x.png`, `AppIcon76x76@2x~ipad.png`, `Assets.car`, `Info.plist`, `PkgInfo` and `web/{index.html,app.js,app.css,version.json}`. The artifact ZIP SHA-256 matches the GitHub digest, and the extracted IPA SHA-256 matches the workflow's `.sha256` file. |
 
 Unit tests (`test/core.test.ts`): world size 8 km × 8 km, region classification, harbor water/block rules, Lake Sable + Sable Bridge deck, piers and tunnel height, connected road graph across all regions, bridge lane geometry, special sites sitting on lots, game data sanity, mission data (9 missions, linear story chain, Vanta yard coordinates, weapons), and a Node-side mission lifecycle test (gating, courier delivery + $280 reward, homecoming timeout failure).
 
@@ -63,8 +65,8 @@ Screenshots from these runs (`01-title`, `02-spawn`, `04-driving`, `05-interior-
 
 Be aware of these gaps before treating the game as finished:
 
-1. **No run on iPhone, iOS Simulator or Xcode.** The Swift shell, `project.yml`, Info.plist behaviour on device (safe areas, haptics, landscape lock, WKWebView file loading/localStorage persistence, WebGL2 performance and memory) were not executed here. The macOS CI workflow compiles the project, but that run is the first real Xcode build.
-2. **No signed IPA.** No Apple credentials were available. Only the unsigned workflow path is expected to produce an artifact; the signed job and export logic were not exercised.
+1. **No run on iPhone or iOS Simulator.** The Swift shell, `project.yml` and Info.plist were compiled and packaged by Xcode 26.6 on the GitHub `macos-26` runner (run 52585306116, see the table above), but the resulting app was never installed or launched on a device or simulator. Runtime behaviour on iOS (safe areas, haptics, landscape lock, WKWebView `loadFileURL`/localStorage persistence, WebGL2 performance and memory) is therefore untested. GitHub-hosted macOS runners also queued slowly during this session: several queued runs were cancelled before getting a runner, and only a few jobs actually executed.
+2. **No signed IPA.** No Apple credentials were available. The workflow produced an unsigned arm64 device build (artifact `Emberline-unsigned-ipa`) that must be re-signed before it installs on an iPhone; the `signed-ipa` job and the export logic were not exercised (without secrets every step of that job is skipped).
 3. **Real-device performance is unmeasured.** Software rendering in the QA sandbox runs at ≈1 fps at 720p, which is why logic is stepped without drawing. Draw calls observed: ≈430–600 calls and ≈116k triangles in the spawn district at `high` quality.
 4. **Mission coverage is partial.** `homecoming` was started and `courier` completed; the remaining seven missions (chapter chain `hotcargo → ledger → undertow → rustwater → emberline`, `embercircuit`, `bounty`) were not played end to end by automation. Their code paths, spawn coordinates and stage logic exist and start correctly in isolation tests/unit tests, but expect to debug them during a first full playthrough (boat barge, race checkpoints, finale, Vane boss fight).
 5. **Combat and damage were only partially exercised.** Firing a shot decrements ammo; hitting and killing peds, melee, shotgun/SMG, friendly fire, player damage (gunfire, falls, drowning), medkits, wasted → hospital flow, busted → precinct flow, and vehicle explosion chains were not asserted automatically.
@@ -84,5 +86,7 @@ node scripts/serve-dist.mjs &            # http://127.0.0.1:3001
 node scripts/qa-play.mjs /tmp/ember/qa  http://127.0.0.1:3001/
 node scripts/qa-touch.mjs /tmp/ember/touch http://127.0.0.1:3001/
 ```
+
+To rebuild the unsigned iOS IPA on GitHub (no Mac needed): open **Actions → iOS IPA → Run workflow** (or push to `main`). The job runs on `macos-26` and uploads the artifact `Emberline-unsigned-ipa` (`Emberline-unsigned.ipa`, `.sha256`, `build-unsigned.log`); the same artifact is attached to a GitHub Release when a `v*` tag is pushed. A local copy of the verified artifact from run 52585306116 is in the chat workspace under `release/`.
 
 On a normal desktop with a hardware GPU, simply open the game in a browser (or press **Preview** in Freebuff); the title streams the city and the game runs in real time.

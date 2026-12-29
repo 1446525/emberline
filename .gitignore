@@ -32,3 +32,6 @@ playwright-report/
 
 # QA screenshot captures
 docs/screenshots/
+
+# local IPA deliverables (downloaded from GitHub Actions)
+release/

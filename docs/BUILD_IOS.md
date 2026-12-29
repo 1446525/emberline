@@ -4,7 +4,7 @@ There are three ways to get EMBERLINE onto an iPhone. Read [SIGNING.md](SIGNING.
 
 | Path | Needs | Result |
 | --- | --- | --- |
-| GitHub Actions unsigned job | nothing (runs on `macos-15`) | `Emberline-unsigned.ipa` — real arm64 app, **not signed**, cannot install until re-signed |
+| GitHub Actions unsigned job | nothing (runs on `macos-26`: macOS 26, Xcode 26.6) | `Emberline-unsigned.ipa` — real arm64 app, **not signed**, cannot install until re-signed |
 | GitHub Actions signed job | 5 repository secrets (Apple Developer account) | `Emberline-signed.ipa` — signed IPA you can install/upload |
 | Local Xcode | macOS 14+, Xcode 15+, XcodeGen, an Apple ID team | Run on a connected iPhone or archive/export from Xcode |
 
@@ -71,7 +71,7 @@ See `docs/SIGNING.md` for an `ExportOptions.plist` example and for the GitHub Ac
 
 ## 4. GitHub Actions pipeline
 
-`.github/workflows/ios.yml` runs on pushes to `main`, on `v*` tags and by manual dispatch (`workflow_dispatch`):
+`.github/workflows/ios.yml` runs on pushes to `main`, on `v*` tags and by manual dispatch (`workflow_dispatch`) on `macos-26` runners (macOS 26, Xcode 26.6):
 
 1. **unsigned-ipa** (always): `npm ci` → `npm run typecheck` → `npm test` → `npm run build:ios` → `xcodegen generate` → `xcodebuild` for `iphoneos` with code signing disabled → copies `Emberline.app` into `Payload/` and zips it into `Emberline-unsigned.ipa` → uploads the IPA, its SHA-256 and the build log as the artifact `Emberline-unsigned-ipa`. The job fails if `Emberline.app/web/index.html` is missing.
 2. **signed-ipa** (only when the signing secrets exist; otherwise every step is skipped and the job is green with no artifact): imports the `.p12` certificate into a temporary keychain, installs the `.mobileprovision` profile, archives with `DEVELOPMENT_TEAM` and `PROVISIONING_PROFILE_SPECIFIER`, exports with the method in `IOS_EXPORT_METHOD` (default `app-store-connect`) and uploads `Emberline-signed-ipa`.
@@ -102,8 +102,11 @@ An unsigned IPA cannot be installed by dragging it onto an iPhone. Use one of th
 
 ## 6. What is verified here
 
-This repository was prepared on a Linux cloud runner without macOS, Xcode, XcodeGen or an Apple device. Therefore:
+This repository was prepared on a Linux cloud runner without macOS, Xcode or an Apple device. Therefore:
 
 - The web bundle, typecheck, unit tests and Playwright QA runs are executed and passing (see `docs/QA_REPORT.md`).
-- The Swift sources, `project.yml`, `Info.plist` and workflows were written to standard APIs but **have not been compiled or run in Xcode on this machine**. The first real compile happens in the GitHub `iOS IPA` workflow (`unsigned-ipa` job) or on your Mac.
-- No signed IPA was produced here because no Apple signing credentials exist in this environment.
+- The Swift sources, `ios/project.yml` and `Info.plist` were compiled by the GitHub Actions `unsigned-ipa` job on a `macos-26` runner (macOS 26.7.3, Xcode 26.6, run [52585306116](https://github.com/1446525/emberline/actions/runs/52585306116) on 2026-12-29): `xcodegen generate` succeeded, `xcodebuild -sdk iphoneos` reported `** BUILD SUCCEEDED **`, and the job uploaded the artifact `Emberline-unsigned-ipa` containing `Emberline-unsigned.ipa` (653,142 bytes, SHA-256 `f63bba989a763756c7c4973f560aaafe48410d680935936e65e232758c89a73f`), its `.sha256` and `build-unsigned.log`.
+- The IPA was inspected after download: `Payload/Emberline.app/Emberline` is a Mach-O 64-bit arm64 executable; `Info.plist` has `CFBundleIdentifier=com.portcaligo.emberline`, `DTPlatformName=iphoneos`, `DTSDKName=iphoneos26.5`, `MinimumOSVersion=15.0` and landscape-only orientations; the bundle contains the app icons, `Assets.car` and `web/{index.html,app.js,app.css,version.json}`.
+- The app has **not been installed or launched on an iPhone or iOS Simulator**, so behaviour on a device is untested.
+- No signed IPA exists: no Apple signing credentials were available, and the `signed-ipa` job (archive/export with your certificate and profile) was not executed. It stays skipped until the secrets in `docs/SIGNING.md` exist.
+- GitHub-hosted macOS runners queued slowly during this session; several queued runs (`macos-15`, `macos-latest`, some pushes) were cancelled before a runner was assigned, so if a run sits in **Queued** for a long time, re-run the workflow later or use **Run workflow** (`workflow_dispatch`).

@@ -27,10 +27,10 @@ Status legend: **Done** = implemented and observed in automated QA; **Implemente
 | iPhone UI: landscape, joystick, camera drag, action buttons, driving pedals | Done | 844×390 touch QA: joystick, ATTACK, ENTER, GAS pedal, EXIT, MAP, PAUSE; drag-look uses the same pointer path (not separately asserted); screenshots `iphone-*.png` |
 | Pause / map / settings | Done | Panels opened and rendered in desktop + touch QA |
 | Configurable controls (handedness, joystick size, sensitivity, opacity, FOV, volumes, haptics, invert-Y, auto-sprint) | Done (UI) / Partial (persistence) | Settings schema rendered (`11-settings.png`), values wired in `applySettingsRuntime`; persistence not asserted |
-| Engine: Three.js r0.180.0 WebGL2 + TypeScript + esbuild IIFE inside Swift WKWebView | Done (web) / Implemented (Swift) | three 0.180, esbuild IIFE 864 kB; Swift shell + XcodeGen project written, compiled for first time by CI |
-| XcodeGen project | Implemented | `ios/project.yml`, verified to parse as YAML? (not run through XcodeGen here — first run in CI) |
-| GitHub Actions macOS runner building IPA | Implemented (unsigned) / Not available here (signed) | `.github/workflows/ios.yml`; unsigned job runs on every main push/tag; signed job gated on Apple secrets; no signed IPA exists yet |
-| GitHub repo with CI | Done | Public repo `1446525/emberline`, workflows `ci.yml` + `ios.yml` |
+| Engine: Three.js r0.180.0 WebGL2 + TypeScript + esbuild IIFE inside Swift WKWebView | Done (web) / Done (Swift compile) / Untested (device runtime) | three 0.180, esbuild IIFE 884,812 bytes; Swift shell compiled into a Mach-O arm64 app by Xcode 26.6 in GitHub Actions run 52585306116; never launched on iPhone or Simulator |
+| XcodeGen project | Done (generate + build) | `ios/project.yml`; `xcodegen generate` ran in CI and produced `Emberline.xcodeproj`, which built with `** BUILD SUCCEEDED **` |
+| GitHub Actions macOS runner building IPA | Done (unsigned) / Not available here (signed) | `.github/workflows/ios.yml` (`macos-26`, Xcode 26.6). Unsigned job succeeded in run 52585306116: artifact `Emberline-unsigned-ipa`, IPA SHA-256 `f63bba98…`, 653,142 bytes (local copy `release/Emberline-unsigned.ipa`). Signed job is gated on Apple secrets and was not executed; no signed IPA exists. Note: macOS runners queued slowly and several queued runs were cancelled before getting a runner. |
+| GitHub repo with CI | Done | Public repo `1446525/emberline`; `ci.yml` (typecheck, tests, build on ubuntu) passed on every push tested (e.g. runs 52583495175, 52584074868, 52583683964); `ios.yml` built the unsigned IPA in run 52585306116 |
 | Build docs | Done | `README.md`, `docs/BUILD_IOS.md`, `docs/SIGNING.md` |
 | Honest feature report | Done | `docs/QA_REPORT.md` (this file and the QA report list what was and was not verified) |
 | Signed IPA | Not available here | No Apple signing credentials in this environment; requires repository secrets documented in `docs/SIGNING.md` |

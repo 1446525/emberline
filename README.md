@@ -32,7 +32,7 @@ Screenshots are not stored in this repository. The automated QA drivers (`script
 
 - **Engine:** Three.js r0.180.0 (WebGL2), TypeScript, bundled by esbuild into one IIFE `app.js` (≈860 kB) + `app.css`.
 - **iOS app:** a small Swift UIKit + `WKWebView` shell (`ios/Emberline`), project generated with XcodeGen (`ios/project.yml`), loading the bundled `web/index.html` offline with `loadFileURL`.
-- **CI/CD:** GitHub Actions — `ci.yml` (typecheck, unit tests, web build on Linux) and `ios.yml` (macOS runner: builds a real arm64 device app and packages an unsigned IPA; signed IPA and GitHub Release steps run only when Apple signing secrets are configured).
+- **CI/CD:** GitHub Actions — `ci.yml` (typecheck, unit tests, web build on Linux) and `ios.yml` (`macos-26` runner with Xcode 26.6: builds a real arm64 device app and packages an unsigned IPA; signed IPA and GitHub Release steps run only when Apple signing secrets are configured).
 
 ## Run it in a browser
 
@@ -57,7 +57,9 @@ cd ios && xcodegen generate
 open Emberline.xcodeproj     # select your team, run on an iPhone
 ```
 
-The GitHub workflow `iOS IPA` does the same on a `macos-15` runner, runs `npm run typecheck`, `npm test`, builds the app with the device SDK, and uploads `Emberline-unsigned.ipa` as an artifact (and attaches IPAs to a GitHub Release on `v*` tags). **The unsigned IPA is not installable on an iPhone until you re-sign it** with your own certificate and provisioning profile; the workflow builds and attaches a signed IPA automatically once the secrets described in `docs/SIGNING.md` exist.
+The GitHub workflow `iOS IPA` does the same on a `macos-26` runner (macOS 26, Xcode 26.6), runs `npm run typecheck`, `npm test`, builds the app with the device SDK, and uploads `Emberline-unsigned.ipa` as an artifact (and attaches IPAs to a GitHub Release on `v*` tags). **The unsigned IPA is not installable on an iPhone until you re-sign it** with your own certificate and provisioning profile; the workflow builds and attaches a signed IPA automatically once the secrets described in `docs/SIGNING.md` exist.
+
+A verified unsigned build from this workflow is included in the chat workspace at [release/Emberline-unsigned.ipa](release/Emberline-unsigned.ipa) (SHA-256 `f63bba989a763756c7c4973f560aaafe48410d680935936e65e232758c89a73f`, 653,142 bytes; artifact `Emberline-unsigned-ipa` from [run 52585306116](https://github.com/1446525/emberline/actions/runs/52585306116)).
 
 ## Tests and QA
 
@@ -93,11 +95,13 @@ docs/                    architecture, build, signing, QA report, checklist
 
 See [docs/QA_REPORT.md](docs/QA_REPORT.md) and [docs/CHECKLIST.md](docs/CHECKLIST.md) for the full verification record. The short version:
 
-- The web build is typechecked, unit tested and exercised end to end in headless Chromium with software WebGL. **It has not been run on a physical iPhone or in Xcode/iOS Simulator in this environment** (no macOS/Xcode available here); the Swift shell and iOS workflows are written to standard UIKit/WKWebView/XcodeGen usage and are compiled for the first time by the macOS CI job.
-- No Apple signing credentials were available, so **no signed IPA exists yet**; the workflow produces an unsigned device build that must be re-signed (or built with your team in Xcode after adding secrets).
+- The web build is typechecked, unit tested and exercised end to end in headless Chromium with software WebGL.
+- The Swift shell was compiled by the GitHub Actions `unsigned-ipa` job on a `macos-26` runner (macOS 26.7.3, Xcode 26.6, run 52585306116 on 2026-12-29): `xcodegen generate` and `xcodebuild -sdk iphoneos` succeeded, and the job uploaded `Emberline-unsigned-ipa` (real arm64 Mach-O app + icons + web bundle inside `Payload/Emberline.app`). **The app has still never been installed or launched on an iPhone or iOS Simulator**, so runtime behaviour on a device is untested.
+- No Apple signing credentials were available, so **no signed IPA exists yet**; the unsigned IPA only installs after you re-sign it (or build with your team in Xcode after adding secrets).
 - Automated QA covers the paths listed above; it does **not** play all nine missions to completion, and does not verify every combat, police helicopter/roadblock, boat, random-event or collectible path. Those systems are implemented but should be treated as untested on device until played.
 - Art is intentionally stylized low-poly (procedural primitives and canvas textures, blocky rigs), not photoreal; the "PBR" look comes from Three.js standard materials, procedural albedo/emissive maps and lighting, without external assets.
 - The renderer is GPU-heavy for software rasterizers (≈1 fps in the QA sandbox under SwiftShader at 720p), so QA steps the simulation with `advance()` while rendering is paused for logic checks. Real-device frame rate has not been measured.
+- GitHub-hosted macOS runners queued slowly in this session; several queued runs never got a runner. The successful build is run 52585306116 (workflow dispatch on commit 5ebd8a5).
 
 ## License
 
