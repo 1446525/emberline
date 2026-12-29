@@ -1,0 +1,28 @@
+name: Mac scheduling probe 3
+on: workflow_dispatch
+jobs:
+  a_plain:
+    runs-on: macos-26
+    steps:
+      - run: sw_vers
+  b_write_perm:
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - run: sw_vers
+  c_checkout:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers
+  d_write_ubuntu:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: echo ok
+  e_macos15_plain:
+    runs-on: macos-15
+    steps:
+      - run: sw_vers
