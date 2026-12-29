@@ -746,6 +746,17 @@ try {
   await step('random event triggers and pays out', async () => {
     const spots = [[-560, 1856, 0.4], [-1000, 2000, 0.4], [-2000, 1700, 0.4], [-800, 2600, 0.4]];
     await ev(() => window.__EMBER__.setHeat(0));
+    // A blocking overlay (dialog, panel or WASTED/BUSTED card) stops the main update loop; clear any that leaked.
+    const uiAtStart = (await state()).ui;
+    if (uiAtStart.panel || uiAtStart.dialog || uiAtStart.wasted) {
+      await ev(() => {
+        const u = window.__EMBER__.game.ui;
+        if (u.dialogOpen) u.closeDialog();
+        if (u.panel) u.openPanel(null);
+        if (u.wastedOpen) u.hideWasted();
+      });
+      await adv(0.2);
+    }
     await ev((s) => window.__EMBER__.teleport(s[0], s[1], s[2]), spots[0]);
     await adv(0.4);
     let evt = (await state()).event;
@@ -761,7 +772,10 @@ try {
         evt = (await state()).event;
       }
     }
-    assert(evt, `no random event after ${waited}s of simulation (active mission=${(await state()).mission})`);
+    if (!evt) {
+      const s = await state();
+      throw new Error(`no random event after ${waited}s of simulation (mission=${JSON.stringify(s.mission)}, ui=${JSON.stringify(s.ui)}, region=${s.player.region}, alive=${s.player.alive}, uiAtStart=${JSON.stringify(uiAtStart)})`);
+    }
     let payout = 0; let detail = '';
     if (evt.kind === 'mugging') {
       const before = (await state()).player.cash;
@@ -771,8 +785,8 @@ try {
       });
       await adv(0.3);
       payout = (await state()).player.cash - before;
-      detail = 'mugging thug killed';
-      assert(payout === 120, `mugging payout was $${payout}, expected $120`);
+      detail = 'mugging thug killed (+$120 reward +$40 thug loot)';
+      assert(payout === 160, `mugging payout was $${payout}, expected $160 ($120 reward + $40 loot)`);
     } else if (evt.kind === 'stranded') {
       const before = (await state()).player.cash;
       await ev((e) => window.__EMBER__.teleport(e.x + 1, e.z + 1, 0), evt);
@@ -786,7 +800,7 @@ try {
       throw new Error(`unknown event kind ${evt.kind}`);
     }
     await ev(() => window.__EMBER__.setHeat(0));
-    return { kind: evt.kind, waited, detail, payout };
+    return { kind: evt.kind, waited, detail, payout, uiAtStart };
   });
 
   // ---------------------------------------------------------------------------

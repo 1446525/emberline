@@ -6,7 +6,7 @@ EMBERLINE is an original IP: setting, districts, characters, story, vehicles, ma
 
 ## Screenshots
 
-Screenshots are not stored in this repository. The automated QA drivers (`scripts/qa-play.mjs`, `scripts/qa-touch.mjs`) capture the running build into an output folder (title screen, city street, driving, the six interiors, NPC dialogue, world map, night rain, countryside, desert, wanted level, and the 844×390 iPhone touch HUD). See [docs/QA_REPORT.md](docs/QA_REPORT.md) for the captured list and what each capture shows.
+Screenshots are not stored in this repository. The automated QA drivers (`scripts/qa-play.mjs`, `scripts/qa-touch.mjs`, `scripts/qa-deep.mjs`) capture the running build into an output folder (title screen, city street, driving, the six interiors, NPC dialogue, world map, night rain, countryside, desert, wanted level, the 844×390 iPhone touch HUD, and the deep-QA shots `d01`–`d04`: police response, armory purchase, safehouse bed, game after reload + Continue). See [docs/QA_REPORT.md](docs/QA_REPORT.md) for the captured list and what each capture shows.
 
 ## What is in the game
 
@@ -18,7 +18,7 @@ Screenshots are not stored in this repository. The automated QA drivers (`script
 
 **On foot** — third-person camera with collision, walk/sprint/jump, swimming (harbor and lake), stamina, health and armor, melee and three firearms (P-9 pistol, Vespid SMG, Harbor 12 shotgun) with aiming, spread, recoil, reload, weapon switching and medkits.
 
-**Vehicles** — 14 vehicle types: sedan, sports, SUV, pickup, van, box truck, taxi, bus, police cruiser, police SUV, ambulance, fire truck, motorcycle and boat. Arcade-physics driving with grip, handbrake, slope, airtime, damage, smoke/fire wrecks, horns, sirens and headlights. Enter/exit with `F` or the touch button, carjack traffic, drive boats between piers.
+**Vehicles** — 14 vehicle types: sedan, muscle car, sports car, SUV, pickup, van, box truck, taxi, police cruiser, police SUV, ambulance, fire truck, motorcycle and boat. Arcade-physics driving with grip, handbrake, slope, airtime, damage, smoke/fire wrecks, horns, sirens and headlights. Enter/exit with `F` or the touch button, carjack traffic, drive boats between piers.
 
 **Living world** — traffic AI follows lanes, obeys signals and avoids cars; parked cars around districts; pedestrians walk sidewalks, flee from danger, chat; thugs; random street events (mugging, stranded driver); 10 hidden Ember Caches.
 
@@ -32,7 +32,7 @@ Screenshots are not stored in this repository. The automated QA drivers (`script
 
 - **Engine:** Three.js r0.180.0 (WebGL2), TypeScript, bundled by esbuild into one IIFE `app.js` (≈860 kB) + `app.css`.
 - **iOS app:** a small Swift UIKit + `WKWebView` shell (`ios/Emberline`), project generated with XcodeGen (`ios/project.yml`), loading the bundled `web/index.html` offline with `loadFileURL`.
-- **CI/CD:** GitHub Actions — `ci.yml` (typecheck, unit tests, web build on Linux) and `ios.yml` (`macos-26` runner with Xcode 26.6: builds a real arm64 device app and packages an unsigned IPA; signed IPA and GitHub Release steps run only when Apple signing secrets are configured).
+- **CI/CD:** GitHub Actions — `ci.yml` (typecheck, unit tests, web build on Linux), `ios.yml` (`macos-26` runner with Xcode 26.6: builds a real arm64 device app and packages an unsigned IPA; signed IPA and GitHub Release steps run only when Apple signing secrets are configured) and `ios-sim.yml` (`macos-26`: builds for the iOS Simulator, boots an iPhone simulator, installs and launches the app with `-EmberlineSmokeTest 1` and uploads screenshots, app log and a pass/fail summary from `ios/simulator-smoke.py`).
 
 ## Run it in a browser
 
@@ -59,7 +59,7 @@ open Emberline.xcodeproj     # select your team, run on an iPhone
 
 The GitHub workflow `iOS IPA` does the same on a `macos-26` runner (macOS 26, Xcode 26.6), runs `npm run typecheck`, `npm test`, builds the app with the device SDK, and uploads `Emberline-unsigned.ipa` as an artifact (and attaches IPAs to a GitHub Release on `v*` tags). **The unsigned IPA is not installable on an iPhone until you re-sign it** with your own certificate and provisioning profile; the workflow builds and attaches a signed IPA automatically once the secrets described in `docs/SIGNING.md` exist.
 
-A verified unsigned build from this workflow is included in the chat workspace at [release/Emberline-unsigned.ipa](release/Emberline-unsigned.ipa) (SHA-256 `f63bba989a763756c7c4973f560aaafe48410d680935936e65e232758c89a73f`, 653,142 bytes; artifact `Emberline-unsigned-ipa` from [run 52585306116](https://github.com/1446525/emberline/actions/runs/52585306116)).
+A verified unsigned build from this workflow is included in the chat workspace at [release/Emberline-unsigned.ipa](release/Emberline-unsigned.ipa) (SHA-256 `72f9ea4d6540a449a64ed5a1d127ef178c0c208b3b7023d66dac2a616b755317`, 656,293 bytes; artifact `Emberline-unsigned-ipa` from [run 52613944267](https://github.com/1446525/emberline/actions/runs/52613944267) on commit `5b0d81d`). Its bundled `web/app.js` (SHA-256 `ef49f4d9…`) is byte-identical to the build exercised by the QA runs below.
 
 ## Tests and QA
 
@@ -68,9 +68,10 @@ npm run typecheck
 npm test                     # 11 unit tests (world, roads, layout, data, mission lifecycle)
 node scripts/qa-play.mjs      # 19-step gameplay QA in headless Chromium (needs Playwright Chromium)
 node scripts/qa-touch.mjs     # 6-step touch-layer QA at 844×390 (iPhone landscape)
+node scripts/qa-deep.mjs      # 22-step deep QA: all 9 missions, caches, combat, shops, police, vehicles, events, save (~6 min)
 ```
 
-`qa-play.mjs` drives the real production bundle: title → start → keyboard movement/sprint/jump → enter car → drive → exit → six interiors + NPC dialogue → mission start → side-mission delivery with reward → 3-star police dispatch → weather/time → map/pause/settings panels → region teleports (city/countryside/desert) → save. `qa-touch.mjs` drives synthetic touch pointers on the joystick, ATTACK, ENTER, GAS pedal, EXIT, MAP and PAUSE. Both scripts exit non-zero if a step fails or the game reports a runtime error. Current results and caveats: [docs/QA_REPORT.md](docs/QA_REPORT.md).
+`qa-play.mjs` drives the real production bundle: title → start → keyboard movement/sprint/jump → enter car → drive → exit → six interiors + NPC dialogue → mission start → side-mission delivery with reward → 3-star police dispatch → weather/time → map/pause/settings panels → region teleports (city/countryside/desert) → save. `qa-touch.mjs` drives synthetic touch pointers on the joystick, ATTACK, ENTER, GAS pedal, EXIT, MAP and PAUSE. `qa-deep.mjs` completes all six story missions and three side activities, collects all 10 Ember Caches, and checks melee/pistol kills, armor/medkits/wasted→hospital, 4-star police depth (helicopter, roadblock, foot officers, busted→precinct), all 14 vehicle specs, motorcycle/truck/boat driving, shop and repair purchases, the safehouse bed save, random events, and a full save → reload → Continue round-trip. All scripts exit non-zero if a step fails or the game reports a runtime error. Latest results (19/19, 6/6, 22/22) and caveats: [docs/QA_REPORT.md](docs/QA_REPORT.md).
 
 ## Repository layout
 
@@ -85,23 +86,24 @@ src/
 ios/
   project.yml            XcodeGen spec
   Emberline/             AppDelegate.swift, GameViewController.swift, Info.plist, Assets.xcassets, web/ (staged, git-ignored)
-scripts/                 build, dev/preview servers, unit test runner, QA drivers, icon generator
+  simulator-smoke.py     boots an iPhone simulator, installs/launches the app and records smoke-test evidence
+scripts/                 build, dev/preview servers, unit test runner, QA drivers (qa-play, qa-touch, qa-deep), icon generator
 test/core.test.ts        Node unit tests
 docs/                    architecture, build, signing, QA report, checklist
-.github/workflows/       ci.yml, ios.yml
+.github/workflows/       ci.yml, ios.yml, ios-sim.yml
 ```
 
 ## Status and honest limitations
 
 See [docs/QA_REPORT.md](docs/QA_REPORT.md) and [docs/CHECKLIST.md](docs/CHECKLIST.md) for the full verification record. The short version:
 
-- The web build is typechecked, unit tested and exercised end to end in headless Chromium with software WebGL.
-- The Swift shell was compiled by the GitHub Actions `unsigned-ipa` job on a `macos-26` runner (macOS 26.7.3, Xcode 26.6, run 52585306116 on 2026-12-29): `xcodegen generate` and `xcodebuild -sdk iphoneos` succeeded, and the job uploaded `Emberline-unsigned-ipa` (real arm64 Mach-O app + icons + web bundle inside `Payload/Emberline.app`). **The app has still never been installed or launched on an iPhone or iOS Simulator**, so runtime behaviour on a device is untested.
+- The web build is typechecked, unit tested (11/11) and exercised end to end in headless Chromium with software WebGL: `qa-play` 19/19, `qa-touch` 6/6, `qa-deep` 22/22 with 0 runtime errors. The deep QA completes all nine missions, all 10 collectibles, combat (melee + pistol), health/armor/medkit/wasted, 4-star police depth (helicopter, roadblock, foot officers, busted), all 14 vehicle specs, shops/repair/bed save, random events and a save → reload → Continue round-trip.
+- The Swift shell was compiled by GitHub Actions `macos-26` runners (macOS 26.7.x, Xcode 26.6): `xcodegen generate`, `xcodebuild -sdk iphoneos` (unsigned arm64 device app + IPA, run 52613944267, local copy in `release/`) and `xcodebuild -sdk iphonesimulator` (runs 52613904646, 52621453479, 52633262617) all succeeded. The Simulator launch smoke test (`ios-sim.yml` + `ios/simulator-smoke.py`) is in place, but its Simulator boot step hung on GitHub-hosted runners in three runs (52613904646, 52621453479, 52633262617 — cancelled after 18–45 min; a fourth run, 52630724922, was cancelled while queued). **The app has therefore not yet been observed running in the iOS Simulator or on a physical iPhone.** To get that evidence, run `cd ios && python3 simulator-smoke.py` on a Mac after the simulator build, or dispatch **Actions → iOS Simulator Smoke**.
 - No Apple signing credentials were available, so **no signed IPA exists yet**; the unsigned IPA only installs after you re-sign it (or build with your team in Xcode after adding secrets).
-- Automated QA covers the paths listed above; it does **not** play all nine missions to completion, and does not verify every combat, police helicopter/roadblock, boat, random-event or collectible path. Those systems are implemented but should be treated as untested on device until played.
+- The deep QA is scripted, not a human playthrough: missions are completed with debug teleports and direct vehicle placement, so a full manual playthrough is still recommended. Traffic AI over long periods, pedestrian fleeing, carjacking, fall damage, vehicle explosions, police search-timer decay, SMG/shotgun combat, and the Sable Bridge/tunnel drive are implemented but not asserted. There is no drowning mechanic (swimming only drains stamina). Frame rate on a real iPhone has not been measured.
 - Art is intentionally stylized low-poly (procedural primitives and canvas textures, blocky rigs), not photoreal; the "PBR" look comes from Three.js standard materials, procedural albedo/emissive maps and lighting, without external assets.
-- The renderer is GPU-heavy for software rasterizers (≈1 fps in the QA sandbox under SwiftShader at 720p), so QA steps the simulation with `advance()` while rendering is paused for logic checks. Real-device frame rate has not been measured.
-- GitHub-hosted macOS runners queued slowly in this session; several queued runs never got a runner. The successful build is run 52585306116 (workflow dispatch on commit 5ebd8a5).
+- The renderer is GPU-heavy for software rasterizers (≈1 fps in the QA sandbox under SwiftShader at 720p), so QA steps the simulation with `advance()` while rendering is paused for logic checks.
+- GitHub-hosted macOS runners queue slowly (several minutes to ~15 minutes per job) and some queued runs were cancelled before getting a runner; re-run or use **Run workflow** (`workflow_dispatch`) if a run sits in **Queued**.
 
 ## License
 

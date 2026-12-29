@@ -6,7 +6,8 @@ There are three ways to get EMBERLINE onto an iPhone. Read [SIGNING.md](SIGNING.
 | --- | --- | --- |
 | GitHub Actions unsigned job | nothing (runs on `macos-26`: macOS 26, Xcode 26.6) | `Emberline-unsigned.ipa` — real arm64 app, **not signed**, cannot install until re-signed |
 | GitHub Actions signed job | 5 repository secrets (Apple Developer account) | `Emberline-signed.ipa` — signed IPA you can install/upload |
-| Local Xcode | macOS 14+, Xcode 15+, XcodeGen, an Apple ID team | Run on a connected iPhone or archive/export from Xcode |
+| GitHub Actions Simulator smoke job (`ios-sim.yml`) | nothing (runs on `macos-26`) | Builds for the iOS Simulator, boots an iPhone simulator, installs and launches the app, uploads screenshots + app log + pass/fail summary (no IPA) |
+| Local Xcode | macOS 14+, Xcode 15+, XcodeGen, an Apple ID team | Run on a connected iPhone or simulator, or archive/export from Xcode |
 
 ## 1. Prerequisites
 
@@ -79,6 +80,14 @@ See `docs/SIGNING.md` for an `ExportOptions.plist` example and for the GitHub Ac
 
 To cut a release: `git tag v1.0.0 && git push origin v1.0.0`.
 
+### Simulator smoke pipeline (`ios-sim.yml`)
+
+`.github/workflows/ios-sim.yml` runs on pushes to `main` that touch `ios/`, `src/`, `public/`, `scripts/build.mjs`, `package.json`, `package-lock.json` or the workflow itself, and by manual dispatch. It installs XcodeGen, runs `npm ci` and `npm run build:ios`, generates the Xcode project, builds the app with `-sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO`, and then runs `python3 simulator-smoke.py` from `ios/`.
+
+`ios/simulator-smoke.py` picks the newest available iPhone simulator runtime, boots it (`simctl boot` + `bootstatus -b`), installs `build-sim/Build/Products/Debug-iphonesimulator/Emberline.app`, and launches `com.portcaligo.emberline` with `-EmberlineSmokeTest 1`. In that mode `GameViewController.swift` logs `[EMBERLINE] didFinish:` and, every 2 seconds, `[EMBERLINE] smoke N: {tick, ember, ready, state, phase, errors, fatal}` where `ember` means `window.__EMBER__` exists and `ready` means the world loaded and a new game was started. After six screenshots (≈92 s of runtime) the script writes `simulator-smoke-summary.txt`, `simulator-log.txt` and `simulator-01..06.png`, and exits non-zero unless the app process is still running and the log shows `"ember":true` and `"ready":true`. The workflow uploads all of it as the artifact `Emberline-simulator-smoke` (`if: always()`).
+
+To run the same check locally on a Mac: `cd ios && xcodegen generate && xcodebuild -project Emberline.xcodeproj -scheme Emberline -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build && python3 simulator-smoke.py`.
+
 ### Installing the unsigned IPA
 
 An unsigned IPA cannot be installed by dragging it onto an iPhone. Use one of these:
@@ -105,8 +114,9 @@ An unsigned IPA cannot be installed by dragging it onto an iPhone. Use one of th
 This repository was prepared on a Linux cloud runner without macOS, Xcode or an Apple device. Therefore:
 
 - The web bundle, typecheck, unit tests and Playwright QA runs are executed and passing (see `docs/QA_REPORT.md`).
-- The Swift sources, `ios/project.yml` and `Info.plist` were compiled by the GitHub Actions `unsigned-ipa` job on a `macos-26` runner (macOS 26.7.3, Xcode 26.6, run [52585306116](https://github.com/1446525/emberline/actions/runs/52585306116) on 2026-12-29): `xcodegen generate` succeeded, `xcodebuild -sdk iphoneos` reported `** BUILD SUCCEEDED **`, and the job uploaded the artifact `Emberline-unsigned-ipa` containing `Emberline-unsigned.ipa` (653,142 bytes, SHA-256 `f63bba989a763756c7c4973f560aaafe48410d680935936e65e232758c89a73f`), its `.sha256` and `build-unsigned.log`.
-- The IPA was inspected after download: `Payload/Emberline.app/Emberline` is a Mach-O 64-bit arm64 executable; `Info.plist` has `CFBundleIdentifier=com.portcaligo.emberline`, `DTPlatformName=iphoneos`, `DTSDKName=iphoneos26.5`, `MinimumOSVersion=15.0` and landscape-only orientations; the bundle contains the app icons, `Assets.car` and `web/{index.html,app.js,app.css,version.json}`.
-- The app has **not been installed or launched on an iPhone or iOS Simulator**, so behaviour on a device is untested.
+- The Swift sources, `ios/project.yml` and `Info.plist` were compiled by the GitHub Actions `unsigned-ipa` job on `macos-26` runners (Xcode 26.6, 2026-12-29): `xcodegen generate` succeeded, `xcodebuild -sdk iphoneos` reported `** BUILD SUCCEEDED **`, and the job uploaded the artifact `Emberline-unsigned-ipa`. Latest verified artifact: [run 52613944267](https://github.com/1446525/emberline/actions/runs/52613944267) on commit `5b0d81d` — `Emberline-unsigned.ipa` (656,293 bytes, SHA-256 `72f9ea4d6540a449a64ed5a1d127ef178c0c208b3b7023d66dac2a616b755317`), its `.sha256` and `build-unsigned.log` (an earlier build from run [52585306116](https://github.com/1446525/emberline/actions/runs/52585306116) was verified the same way).
+- The IPA was inspected after download: `Payload/Emberline.app/Emberline` is a Mach-O 64-bit arm64 executable; the bundle contains `Info.plist`, the app icons, `Assets.car`, `PkgInfo` and `web/{index.html,app.js,app.css,version.json}`; the bundled `web/app.js` (SHA-256 `ef49f4d9…`) is identical to the `dist/app.js` that passed QA.
+- The app was also built for the iOS Simulator by the `ios-sim.yml` workflow (run [52613904646](https://github.com/1446525/emberline/actions/runs/52613904646), commit `45364eb`): `xcodebuild -sdk iphonesimulator` succeeded, as it did in runs 52621453479 and 52633262617. The launch smoke script (`ios/simulator-smoke.py`) has not yet produced a passing run: its Simulator boot step hung on GitHub-hosted runners in three attempts (runs 52613904646, 52621453479, 52633262617 — cancelled after 18–45 min; run 52630724922 was cancelled while queued), so **the app is not yet confirmed running in the Simulator**. To get the evidence, run `python3 simulator-smoke.py` from `ios/` on a Mac after the simulator build, or dispatch the workflow on a runner where CoreSimulator boots normally.
+- The app has **not been installed or launched on a physical iPhone**, so behaviour on a real device (safe areas, haptics, performance, memory) is untested.
 - No signed IPA exists: no Apple signing credentials were available, and the `signed-ipa` job (archive/export with your certificate and profile) was not executed. It stays skipped until the secrets in `docs/SIGNING.md` exist.
 - GitHub-hosted macOS runners queued slowly during this session; several queued runs (`macos-15`, `macos-latest`, some pushes) were cancelled before a runner was assigned, so if a run sits in **Queued** for a long time, re-run the workflow later or use **Run workflow** (`workflow_dispatch`).
