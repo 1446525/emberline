@@ -1,0 +1,48 @@
+# XcodeGen specification for the EMBERLINE iOS wrapper.
+# Generate the Xcode project from the ios/ directory:  xcodegen generate
+# The web bundle must be staged first with `npm run build:ios` (copies dist/ to Emberline/web).
+name: Emberline
+options:
+  bundleIdPrefix: com.portcaligo
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+  groupSortPosition: top
+  generateEmptyDirectories: true
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    SWIFT_STRICT_CONCURRENCY: minimal
+targets:
+  Emberline:
+    type: application
+    platform: iOS
+    sources:
+      - path: Emberline
+        excludes:
+          - "Info.plist"
+          - "web"
+          - "web/**"
+      - path: Emberline/web
+        type: folder
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: Emberline
+        PRODUCT_BUNDLE_IDENTIFIER: com.portcaligo.emberline
+        INFOPLIST_FILE: Emberline/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_OPTIMIZATION_LEVEL: "-O"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        SUPPORTS_MACCATALYST: "NO"
+    scheme:
+      gatherCoverageData: false
