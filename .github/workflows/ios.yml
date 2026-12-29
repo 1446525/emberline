@@ -1,0 +1,230 @@
+name: iOS IPA
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Always runs on macOS: produces a real, device-SDK (arm64) Emberline.app packaged as an UNSIGNED .ipa.
+  # An unsigned IPA can be sideloaded only after the user re-signs it (see docs/SIGNING.md). It cannot be
+  # installed on a stock iPhone as-is and it is not an App Store submission.
+  unsigned-ipa:
+    name: Build unsigned IPA (macOS runner)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Install JS dependencies (lockfile only)
+        run: npm ci
+
+      - name: Typecheck + unit tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build web bundle and stage ios/Emberline/web
+        run: npm run build:ios
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: |
+          xcodegen --version
+          xcodegen generate
+          ls -la Emberline.xcodeproj
+
+      - name: Build app for device (arm64, unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project Emberline.xcodeproj -scheme Emberline -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= build 2>&1 | tee build-unsigned.log
+
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Release-iphoneos/Emberline.app
+          test -d ${APP}
+          test -f ${APP}/web/index.html
+          test -f ${APP}/web/app.js
+          rm -rf Payload Emberline-unsigned.ipa Emberline-unsigned.ipa.sha256
+          mkdir -p Payload
+          cp -R ${APP} Payload/
+          zip -qry Emberline-unsigned.ipa Payload
+          shasum -a 256 Emberline-unsigned.ipa | tee Emberline-unsigned.ipa.sha256
+          ls -la Emberline-unsigned.ipa
+          unzip -l Emberline-unsigned.ipa | head -30
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Emberline-unsigned-ipa
+          path: |
+            ios/Emberline-unsigned.ipa
+            ios/Emberline-unsigned.ipa.sha256
+            ios/build-unsigned.log
+          if-no-files-found: error
+          retention-days: 30
+
+  # Runs only when the Apple signing secrets exist (see docs/SIGNING.md). Without them every step is skipped
+  # and the job finishes green without producing anything.
+  signed-ipa:
+    name: Build signed IPA (if signing secrets are configured)
+    runs-on: macos-15
+    needs: unsigned-ipa
+    env:
+      HAS_SIGNING: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_MOBILEPROVISION_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
+      IOS_CERT_P12_BASE64: ${{ secrets.IOS_CERT_P12_BASE64 }}
+      IOS_CERT_P12_PASSWORD: ${{ secrets.IOS_CERT_P12_PASSWORD }}
+      IOS_MOBILEPROVISION_BASE64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      IOS_PROFILE_SPECIFIER: ${{ secrets.IOS_PROFILE_SPECIFIER }}
+      IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD }}
+    steps:
+      - name: Checkout
+        if: env.HAS_SIGNING == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        if: env.HAS_SIGNING == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install XcodeGen
+        if: env.HAS_SIGNING == 'true'
+        run: brew install xcodegen
+
+      - name: Install JS dependencies
+        if: env.HAS_SIGNING == 'true'
+        run: npm ci
+
+      - name: Stage web bundle and generate Xcode project
+        if: env.HAS_SIGNING == 'true'
+        working-directory: ios
+        run: |
+          npm --prefix .. run build:ios
+          xcodegen generate
+
+      - name: Import signing certificate and provisioning profile
+        if: env.HAS_SIGNING == 'true'
+        working-directory: ios
+        run: |
+          python3 - <<'PY'
+          import base64, os, pathlib, subprocess, sys
+          tmp = os.environ['RUNNER_TEMP']
+          cert_path = os.path.join(tmp, 'ios-cert.p12')
+          profile_path = os.path.join(tmp, 'ios-profile.mobileprovision')
+          open(cert_path, 'wb').write(base64.b64decode(os.environ['IOS_CERT_P12_BASE64']))
+          open(profile_path, 'wb').write(base64.b64decode(os.environ['IOS_MOBILEPROVISION_BASE64']))
+          def run(*args):
+              subprocess.run(list(args), check=True)
+          keychain = os.path.join(tmp, 'signing.keychain-db')
+          pw = base64.b64encode(os.urandom(18)).decode()
+          run('security', 'create-keychain', '-p', pw, keychain)
+          run('security', 'set-keychain-settings', '-lut', '21600', keychain)
+          run('security', 'unlock-keychain', '-p', pw, keychain)
+          run('security', 'import', cert_path, '-P', os.environ.get('IOS_CERT_P12_PASSWORD', ''), '-A', '-t', 'cert', '-f', 'pkcs12', '-k', keychain)
+          run('security', 'list-keychains', '-d', 'user', '-s', keychain)
+          run('security', 'set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', pw, keychain)
+          prof_dir = os.path.join(os.environ['HOME'], 'Library', 'MobileDevice', 'Provisioning Profiles')
+          pathlib.Path(prof_dir).mkdir(parents=True, exist_ok=True)
+          pathlib.Path(os.path.join(prof_dir, 'Emberline.mobileprovision')).write_bytes(open(profile_path, 'rb').read())
+          specifier = os.environ.get('IOS_PROFILE_SPECIFIER', '')
+          if not specifier:
+              cms = subprocess.run(['security', 'cms', '-D', '-i', profile_path], check=True, capture_output=True).stdout
+              pl = subprocess.run(['plutil', '-extract', 'Name', 'raw', '-o', '-', '-'], input=cms, capture_output=True)
+              specifier = pl.stdout.decode().strip()
+          if not specifier:
+              print('Could not determine provisioning profile name; set the IOS_PROFILE_SPECIFIER secret.')
+              sys.exit(1)
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write('PROFILE=' + specifier + chr(10))
+              f.write('KEYCHAIN_PATH=' + keychain + chr(10))
+          PY
+
+      - name: Archive and export signed IPA
+        if: env.HAS_SIGNING == 'true'
+        working-directory: ios
+        run: |
+          python3 - <<'PY'
+          import os, plistlib, subprocess, sys
+          env = os.environ
+          team = env['APPLE_TEAM_ID']
+          profile = env['PROFILE']
+          archive = subprocess.run(['xcodebuild', '-project', 'Emberline.xcodeproj', '-scheme', 'Emberline', '-configuration', 'Release', '-sdk', 'iphoneos', '-archivePath', 'build/Emberline.xcarchive', 'DEVELOPMENT_TEAM=' + team, 'CODE_SIGN_STYLE=Automatic', 'PROVISIONING_PROFILE_SPECIFIER=' + profile, '-allowProvisioningUpdates', 'archive']).returncode
+          if archive != 0:
+              sys.exit(archive)
+          opts = {
+              'method': env.get('IOS_EXPORT_METHOD') or 'app-store-connect',
+              'teamID': team,
+              'signingStyle': 'automatic',
+              'stripSwiftSymbols': True,
+              'compileBitcode': False,
+              'destination': 'export',
+          }
+          with open('build/ExportOptions.plist', 'wb') as f:
+              plistlib.dump(opts, f)
+          export = subprocess.run(['xcodebuild', '-exportArchive', '-archivePath', 'build/Emberline.xcarchive', '-exportPath', 'build/export', '-exportOptionsPlist', 'build/ExportOptions.plist', '-allowProvisioningUpdates']).returncode
+          if export != 0:
+              sys.exit(export)
+          PY
+          set -euo pipefail
+          EXPORT_IPA=$(find build/export -maxdepth 1 -name '*.ipa' | head -1)
+          test -n ${EXPORT_IPA}
+          cp ${EXPORT_IPA} build/export/Emberline-signed.ipa
+          shasum -a 256 build/export/Emberline-signed.ipa | tee build/export/Emberline-signed.ipa.sha256
+
+      - name: Upload signed IPA artifact
+        if: env.HAS_SIGNING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Emberline-signed-ipa
+          path: |
+            ios/build/export/Emberline-signed.ipa
+            ios/build/export/Emberline-signed.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Attach IPAs to GitHub Release (tags only)
+    runs-on: ubuntu-latest
+    needs: [unsigned-ipa, signed-ipa]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.unsigned-ipa.result == 'success' }}
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: Emberline-*-ipa
+
+      - name: Publish release with available IPAs
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            EMBERLINE automated build for tag ${{ github.ref_name }}.
+
+            - Emberline-unsigned.ipa is built from the real iOS device SDK but is NOT code-signed. It only installs after you re-sign it with your own Apple developer certificate and provisioning profile (see docs/SIGNING.md).
+            - A signed IPA is attached only when the repository has the Apple signing secrets configured; otherwise it is absent by design.
+          files: artifacts/**/*
+          fail_on_unmatched_files: false
