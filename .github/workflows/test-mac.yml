@@ -1,0 +1,9 @@
+name: Mac runner probe
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: macos-15
+    steps:
+      - run: sw_vers
+      - run: uname -m
+      - run: xcodebuild -version
