@@ -684,7 +684,15 @@ try {
 
   await step('Calloway Auto: repair nearest vehicle ($100)', async () => {
     await ev(() => window.__EMBER__.setHeat(0));
-    const carId = await ev(() => window.__EMBER__.spawnVehicle('sedan', -397, 1703, 0));
+    const carId = await ev(() => {
+      const g = window.__EMBER__.game;
+      const id = window.__EMBER__.spawnVehicle('sedan', -395, 1702, 0);
+      // The repair service fixes the nearest car: clear other vehicles from the garage lot so the test car is that car.
+      for (const v of Array.from(g.vehicles.vehicles)) {
+        if (v.id !== id && Math.hypot(v.x + 395, v.z - 1702) < 45) g.vehicles.remove(v);
+      }
+      return id;
+    });
     await adv(0.2);
     const damaged = await ev((id) => {
       const g = window.__EMBER__.game; const v = g.vehicles.vehicles.find((q) => q.id === id);
