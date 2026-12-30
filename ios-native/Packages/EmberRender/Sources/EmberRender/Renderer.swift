@@ -34,7 +34,7 @@ public final class Renderer {
 
     public init(device: MTLDevice, city: CityModel, colorPixelFormat: MTLPixelFormat, sampleCount: Int) throws {
         self.device = device
-        self.sunDir = normalize(Vec3(-0.62, 0.34, -0.48))
+        self.sunDir = EmberCore.normalize(Vec3(-0.62, 0.34, -0.48))
         guard let queue = device.makeCommandQueue() else { throw RendererError.noCommandQueue }
         self.queue = queue
         guard let library = device.makeDefaultLibrary() else { throw RendererError.noLibrary }
@@ -220,9 +220,9 @@ public final class Renderer {
         f.lightViewProjection = lightProj * lightView
 
         f.cameraPos = SIMD4<Float>(camera.eye.x, camera.eye.y, camera.eye.z, time)
-        let fwd = normalize(camera.target - camera.eye)
-        let right = normalize(cross(fwd, Vec3(0, 1, 0)))
-        let up = cross(right, fwd)
+        let fwd = EmberCore.normalize(camera.target - camera.eye)
+        let right = EmberCore.normalize(EmberCore.cross(fwd, Vec3(0, 1, 0)))
+        let up = EmberCore.cross(right, fwd)
         f.cameraForward = SIMD4<Float>(fwd.x, fwd.y, fwd.z, tanHalf * aspect)
         f.cameraRight = SIMD4<Float>(right.x, right.y, right.z, tanHalf)
         f.cameraUp = SIMD4<Float>(up.x, up.y, up.z, 0)

@@ -137,14 +137,22 @@ public final class PlayerController {
         let cp = fcos(state.pitch), sp = fsin(state.pitch)
         let forward = Vec3(fsin(state.yaw) * cp, sp, fcos(state.yaw) * cp)
         var dist = cameraDistance
+        var blocked = false
         let desired = target - forward * cameraDistance
         for box in colliders {
             if let t = segmentAABB(origin: target, target: desired, box: box) {
                 let d = t * cameraDistance
-                if d < dist { dist = d }
+                if d < dist {
+                    dist = d
+                    blocked = true
+                }
             }
         }
-        dist = Swift.max(1.3, dist - 0.3)
+        // Only pull the camera in when something is in the way; in the open it
+        // keeps the full orbit distance.
+        if blocked {
+            dist = Swift.max(1.3, dist - 0.3)
+        }
         var eye = target - forward * dist
         eye.y = Swift.max(eye.y, 0.45)
         return CameraState(eye: eye, target: target, yaw: state.yaw, pitch: state.pitch, fovYDegrees: fovYDegrees)

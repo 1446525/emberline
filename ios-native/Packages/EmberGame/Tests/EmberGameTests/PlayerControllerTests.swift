@@ -80,9 +80,11 @@ final class PlayerControllerTests: XCTestCase {
         XCTAssertEqual(p.state.position.x, 0, accuracy: 0.02)
 
         // Pushing diagonally slides along the wall face instead of stopping dead.
+        // At yaw 0 the player faces +Z, so stick-right moves toward -X.
         run(p, 0.5, move: SIMD2(1, 1), colliders: [wall])
         XCTAssertEqual(p.state.position.z, 4 - p.radius, accuracy: 0.02)
-        XCTAssertGreaterThan(p.state.position.x, 1.0)
+        XCTAssertLessThan(p.state.position.x, -1.0)
+        XCTAssertEqual(p.state.position.x, -0.5 * p.walkSpeed / fsqrt(2), accuracy: 0.05)
     }
 
     func testHarborWaterBlocksWalking() {
