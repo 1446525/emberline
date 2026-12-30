@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-30 — native high-poly models (vehicles, characters, weapons)
+
+### Added
+
+- **Smooth primitives (`EmberCore` `SmoothGeometry.swift`):** platform-neutral high-polygon geometry on `GeometryBuilder`: `addRoundedBox` (filleted box with smooth edge and corner normals), `addLoft` (closed hull through superellipse cross-sections along +Z), `addLathe` (surface of revolution around X, Y or Z with smooth bends and crisp steps), `addTorus`, `addCapsule`, `addTube` (swept round tube through a polyline with caps). `GeometryBuilder.vertices` / `indices` are now `public internal(set)` so the extension can append. `LoftSection` and `LathePoint` are public value types.
+- **7 new `EmberCore` tests** (15 total, `SmoothGeometryTests.swift`): triangle winding, unit normals, index range and UV range for every new primitive; bounds of rounded box, loft, lathe, torus, capsule and tube; surface distance of torus, capsule and tube points; polygon count of the smooth primitives against plain boxes.
+- **High-poly vehicles (`EmberRender` `VehicleMeshes.swift`):** all 36 vehicles rebuilt from lofted lower hulls and greenhouses (rounded shoulders, raked windscreen, crowned roof), rounded-box bumpers, grille, mirrors, handles, lights, plates, beacons and light bars, torus tires with lathed rims, five or six spokes, hub caps and a lathed rim dish, lathed headlight lens and van/truck details, swept tubes for roll bars, roof rails, exhausts, fire-engine ladder and chrome pipes, and lofted motorcycle tank, cowl and swept twin exhaust. 568,544 triangles in total (7,824–26,348 per vehicle), up from 30,492 (444–1,464).
+- **High-poly characters (`EmberRender` `CharacterMeshes.swift`):** all 16 bodies × 9 rig parts × layers rebuilt with lofted torso, pelvis, neck-to-ankle limbs, lofted head with ellipsoid cranium, ellipsoid ears, shoulder / bust / elbow / knee / hip caps, lathed collar and cuffs, rounded nose, chin, brow, glasses and hair caps, lofted long hair, rounded shoes with sole, upper, ellipsoid toe cap and heel counter, hands with palm, fingers and capsule thumb. 236,936 triangles over 325 meshes (12,576–16,168 per body), up from 32,188 (1,816–2,168).
+- **High-poly weapons (`EmberRender` `WeaponMeshes.swift`):** all 6 guns rebuilt with rounded receivers, slides, frames, sights and pads, lathed barrels with a tapered muzzle and a bore, lathed revolver cylinder, flutes, barrel shroud, muzzle brake, scope tube and lens, lofted raked grips, curved magazines, pump fore-end and stocks, swept tube trigger guards and stock rails, capsule bead sight. 29,100 triangles in total (3,688–6,072 per weapon), up from 1,724 (204–332).
+- `docs/NATIVE_IOS.md`: model descriptions, polygon counts, the no-LOD limit, test counts and verification status updated.
+
+### Verified
+
+- Local `swift test` (Swift 6.0.3, Linux): `EmberCore` 15/15, `EmberWorld` 9/9, `EmberGame` 36/36.
+- `EmberRender` needs Metal and Xcode, so the three mesh builders were type-checked and run on Linux through a temporary stub harness (no Metal, no rendering): all 36 vehicle specs, all 16 bodies × parts/layers (325 meshes) and all 6 weapons build; every vertex has a unit-length normal and finite position, every index is in range, vehicle bounds stay inside the spec length / width / height (plus bumpers, push bars and the fire-engine ladder at +0.34 m), and weapon bounds match the old models.
+
+### Not verified / limits
+
+- Not built for iOS and not viewed in the Simulator or on an iPhone: the look of the new models, the triangle rate on a real device and the shadow / draw-call cost are unverified. CI's macOS Simulator job did not run for this change.
+- There are no LODs: every vehicle, character part and weapon draws its full high-polygon mesh at any distance.
+- Winding of the pre-existing `addEllipsoid` and X-axis `addCylinder` triangles is opposite to their vertex normals; the renderer uses `cullMode = .none`, so this does not change what is drawn, and the new primitives wind CCW around their normals.
+- Wheels still do not spin or steer visually; the models are static with respect to their body.
+
 ## 2026-12-30 — native physics pass (pedestrian ragdolls, vehicle suspension, coasting cars)
 
 ### Added

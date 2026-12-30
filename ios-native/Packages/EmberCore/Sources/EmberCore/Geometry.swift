@@ -51,8 +51,8 @@ public enum CylinderAxis {
 
 /// Growable mesh builder. Every method appends triangles with explicit normals, UVs and tangents.
 public struct GeometryBuilder {
-    public private(set) var vertices: [GeoVertex] = []
-    public private(set) var indices: [UInt32] = []
+    public internal(set) var vertices: [GeoVertex] = []
+    public internal(set) var indices: [UInt32] = []
     public init() {}
 
     public var isEmpty: Bool { indices.isEmpty }
