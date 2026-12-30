@@ -79,12 +79,15 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
           xcrun simctl launch "$UDID" com.portcaligo.emberline.native -autostart
-          sleep 25
+          sleep 12
+          xcrun simctl io "$UDID" screenshot smoke-early.png
+          sleep 18
           xcrun simctl io "$UDID" screenshot smoke-title.png
           echo "--- app process ---"
           xcrun simctl spawn "$UDID" launchctl list | grep -i emberline || echo "app process not listed"
-          echo "--- app log highlights (last 60s) ---"
-          xcrun simctl spawn "$UDID" log show --last 60s --style compact --predicate 'process == "Emberline"' 2>/dev/null | grep -i -E "EMBERLINE native|error|fail|fault|metal|texture|assert" | head -30 || true
+          echo "--- app log (last 120s) ---"
+          xcrun simctl spawn "$UDID" log show --last 120s --style compact --predicate 'process == "Emberline"' > smoke.log 2>/dev/null || true
+          grep -i -E "EMBERLINE native|error|fail|fault|metal|texture|assert" smoke.log | head -60 || true
 
       - name: Upload build log and screenshot
         if: always()
@@ -93,5 +96,7 @@ jobs:
           name: ios-native-build-log
           path: |
             ios-native/build-sim.log
+            ios-native/smoke-early.png
             ios-native/smoke-title.png
+            ios-native/smoke.log
           if-no-files-found: ignore
