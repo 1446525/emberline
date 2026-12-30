@@ -77,3 +77,21 @@ public struct ReflectionUniforms {
         self.screen = screen
     }
 }
+
+/// Volumetric light pass constants (ember_volumetric_fragment).
+public struct VolumetricUniforms {
+    /// x = intensity, y = max distance (m), z = fog density at height 0 (1/m), w = height falloff (1/m).
+    public var params: SIMD4<Float> = SIMD4<Float>(1.2, 90, 0.006, 0.035)
+    /// x = Henyey-Greenstein anisotropy, y = steps, z = far plane (m), w = unused.
+    public var phase: SIMD4<Float> = SIMD4<Float>(0.6, 32, 3500, 0)
+    /// x = target width (px), y = height (px), z, w = unused.
+    public var screen: SIMD4<Float> = SIMD4<Float>(1, 1, 0, 0)
+
+    public init() {}
+
+    public init(params: SIMD4<Float>, phase: SIMD4<Float>, screen: SIMD4<Float>) {
+        self.params = params
+        self.phase = phase
+        self.screen = screen
+    }
+}

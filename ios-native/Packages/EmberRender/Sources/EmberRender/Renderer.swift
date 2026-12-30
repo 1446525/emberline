@@ -1,8 +1,10 @@
 // Metal renderer: shadow map pass, HDR scene pass (MSAA into rgba16Float, plus a G-buffer
 // target with octahedral normals, roughness and linear depth), a half-resolution reflection
-// pass that marches one reflection ray per pixel, bloom (bright pass + separable blur) and a
-// composite pass (reflections, ACES tonemap, vignette) into the drawable. All work is
-// encoded on the main thread from MTKView's draw callback.
+// pass that marches one reflection ray per pixel, a half-resolution volumetric light pass
+// that marches the view ray through height fog against the sun shadow map, bloom (bright
+// pass + separable blur) and a composite pass (reflections, volumetric light, ACES tonemap,
+// vignette) into the drawable. All work is encoded on the main thread from MTKView's draw
+// callback.
 import Foundation
 import Metal
 import MetalKit
@@ -31,6 +33,7 @@ public final class Renderer {
     private let blurPipeline: MTLRenderPipelineState
     private let compositePipeline: MTLRenderPipelineState
     private let ssrPipeline: MTLRenderPipelineState
+    private let volumetricPipeline: MTLRenderPipelineState
     private let sceneDepthState: MTLDepthStencilState
     private let skyDepthState: MTLDepthStencilState
     private let shadowDepthState: MTLDepthStencilState
@@ -50,6 +53,7 @@ public final class Renderer {
     private var gbufferMSAA: MTLTexture?
     private var gbufferResolved: MTLTexture?
     private var reflectionTarget: MTLTexture?
+    private var volumetricTarget: MTLTexture?
     private var bloomA: MTLTexture?
     private var bloomB: MTLTexture?
 
@@ -73,7 +77,7 @@ public final class Renderer {
         guard let library = device.makeDefaultLibrary() else { throw RendererError.noLibrary }
         let names = ["ember_scene_vertex", "ember_scene_fragment", "ember_sky_vertex", "ember_sky_fragment",
                      "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite",
-                     "ember_ssr_fragment"]
+                     "ember_ssr_fragment", "ember_volumetric_fragment"]
         var functions: [String: MTLFunction] = [:]
         for name in names {
             guard let fn = library.makeFunction(name: name) else { throw RendererError.missingShader(name) }
@@ -140,6 +144,7 @@ public final class Renderer {
         self.blurPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_blur", pixelFormat: hdrFormat))
         self.compositePipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_composite", pixelFormat: colorPixelFormat))
         self.ssrPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssr_fragment", pixelFormat: hdrFormat))
+        self.volumetricPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_volumetric_fragment", pixelFormat: hdrFormat))
 
         guard let sceneDepth = Renderer.makeDepthState(device, compare: .less, write: true),
               let skyDepth = Renderer.makeDepthState(device, compare: .always, write: false),
@@ -199,6 +204,7 @@ public final class Renderer {
               let depth = make("Depth", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
               let gbuffer = make("GBufferResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let refl = make("Reflections", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let vol = make("Volumetrics", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let bloomW = make("BloomA", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let bloomT = make("BloomB", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
             return false
@@ -207,6 +213,7 @@ public final class Renderer {
         depthTarget = depth
         gbufferResolved = gbuffer
         reflectionTarget = refl
+        volumetricTarget = vol
         bloomA = bloomW
         bloomB = bloomT
         if samples > 1 {
@@ -236,7 +243,7 @@ public final class Renderer {
         let height = Int(max(view.drawableSize.height, 1))
         guard ensureTargets(width: width, height: height),
               let resolved = sceneResolved, let depth = depthTarget,
-              let gbuffer = gbufferResolved, let reflected = reflectionTarget,
+              let gbuffer = gbufferResolved, let reflected = reflectionTarget, let volumetrics = volumetricTarget,
               let bloomA = bloomA, let bloomB = bloomB else { return }
 
         let aspect = Float(width) / Float(height)
@@ -244,6 +251,10 @@ public final class Renderer {
         var reflUniforms = ReflectionUniforms()
         reflUniforms.params = SIMD4<Float>(1.0, ReflectionTrace.maxDistance, ReflectionTrace.thicknessBase, ReflectionTrace.thicknessScale)
         reflUniforms.screen = SIMD4<Float>(Float(reflected.width), Float(reflected.height), Renderer.farPlane, Float(ReflectionTrace.maxSteps))
+        var volUniforms = VolumetricUniforms()
+        volUniforms.params = SIMD4<Float>(VolumetricLight.intensity, VolumetricLight.maxDistance, VolumetricLight.density, VolumetricLight.heightFalloff)
+        volUniforms.phase = SIMD4<Float>(VolumetricLight.anisotropy, Float(VolumetricLight.steps), Renderer.farPlane, 0)
+        volUniforms.screen = SIMD4<Float>(Float(volumetrics.width), Float(volumetrics.height), 0, 0)
 
         // Gather dynamic draw items once per frame (builds meshes lazily).
         let vehicles = snapshot.vehicles.map { v -> (specIndex: Int, model: Mat4, paint: SIMD3<Float>, brake: Bool, emergency: Bool, flash: Bool) in
@@ -369,6 +380,19 @@ public final class Renderer {
             enc.endEncoding()
         }
 
+        // 2c. Volumetric lighting at half resolution: each pixel marches its view ray from the
+        // eye to the scene depth through height fog, sampling the sun shadow map at every
+        // step, so air in shadow scatters nothing and lit air forms visible light shafts.
+        if let enc = postEncoder(commandBuffer, target: volumetrics, label: "Volumetrics") {
+            enc.setRenderPipelineState(volumetricPipeline)
+            enc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            enc.setFragmentBytes(&volUniforms, length: MemoryLayout<VolumetricUniforms>.stride, index: 2)
+            enc.setFragmentTexture(gbuffer, index: 0)
+            enc.setFragmentTexture(shadowTexture, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+
         let halfW = Float(max(bloomA.width, 1))
         let halfH = Float(max(bloomA.height, 1))
         var post = PostUniforms()
@@ -403,7 +427,7 @@ public final class Renderer {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         }
-        // 6. Composite into the drawable: tonemap + bloom + vignette.
+        // 6. Composite into the drawable: reflections + volumetric light + bloom + tonemap + vignette.
         outPass.colorAttachments[0].loadAction = .dontCare
         outPass.colorAttachments[0].storeAction = .store
         guard let out = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) else {
@@ -415,6 +439,7 @@ public final class Renderer {
         out.setFragmentTexture(resolved, index: 0)
         out.setFragmentTexture(bloomA, index: 1)
         out.setFragmentTexture(reflected, index: 2)
+        out.setFragmentTexture(volumetrics, index: 3)
         out.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
         out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         out.endEncoding()

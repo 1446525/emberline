@@ -33,6 +33,12 @@ struct ReflectionUniforms {
     float4 screen;         // x = reflection target width, y = height, z = far plane, w = max steps
 };
 
+struct VolumetricUniforms {
+    float4 params;         // x = intensity, y = max distance, z = density at height 0, w = height falloff
+    float4 phase;          // x = anisotropy, y = steps, z = far plane, w = unused
+    float4 screen;         // x = target width, y = height, z, w = unused
+};
+
 struct SceneVertex {
     float3 position [[attribute(0)]];
     float3 normal   [[attribute(1)]];
@@ -443,6 +449,86 @@ fragment float4 ember_ssr_fragment(PostOut in [[stage_in]],
     return float4(max(reflColor * weight * refl.params.x, 0.0), 1.0);
 }
 
+// ===== Volumetric lighting =====
+
+// Light scattered towards the camera by haze and fog along the view ray, lit by the sun.
+// A half-resolution pass marches 32 steps from the eye to the scene depth (clamped to the
+// maximum distance) and samples the sun shadow map at every step: air in shadow (behind a
+// building, in a car's shadow) scatters nothing, so the lit parts of the air form visible
+// light shafts. Height falloff makes the haze denser near the street. Each step scatters
+// the fraction of light removed from the ray (1 - stepT), so the march conserves energy.
+// EmberCore/Volumetrics.swift mirrors this march for tests.
+static inline float ember_hg_phase(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(1.0 + g2 - 2.0 * g * clamp(cosTheta, -1.0, 1.0), 1e-4);
+    return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+}
+
+// Sun visibility at a world point: one shadow-map compare tap. Outside the shadow box the
+// point counts as lit.
+static inline float ember_sun_visibility(float3 worldPos,
+                                         constant FrameUniforms &frame,
+                                         depth2d<float> shadowMap,
+                                         sampler shadowSampler) {
+    float4 sc = frame.lightViewProjection * float4(worldPos, 1.0);
+    float2 suv = float2(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
+    if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) { return 1.0; }
+    if (sc.z <= 0.0 || sc.z >= 1.0) { return 1.0; }
+    return shadowMap.sample_compare(shadowSampler, suv, sc.z - 0.0015);
+}
+
+fragment float4 ember_volumetric_fragment(PostOut in [[stage_in]],
+                                          constant FrameUniforms &frame [[buffer(1)]],
+                                          constant VolumetricUniforms &vol [[buffer(2)]],
+                                          texture2d<float> gbufferTex [[texture(0)]],
+                                          depth2d<float> shadowMap [[texture(1)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    constexpr sampler shadowSampler(address::clamp_to_edge, filter::linear, compare_func::less_equal);
+    float farPlane = max(vol.phase.z, 1.0);
+    float3 eye = frame.cameraPos.xyz;
+    float3 fwd = normalize(frame.cameraForward.xyz);
+    float3 right = normalize(frame.cameraRight.xyz);
+    float3 up = normalize(frame.cameraUp.xyz);
+    float2 ndc = float2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    float3 dir = fwd + right * (ndc.x * frame.cameraForward.w) + up * (ndc.y * frame.cameraRight.w);
+
+    // The G-buffer alpha holds linear view depth / far plane; sky pixels hold the far plane.
+    float depth = gbufferTex.sample(s, in.uv).a;
+    float maxDistance = vol.params.y;
+    float tMax = min(depth * farPlane, maxDistance);
+    if (tMax <= 0.01) { return float4(0.0, 0.0, 0.0, 1.0); }
+
+    int steps = int(max(vol.phase.y, 1.0));
+    float dt = tMax / float(steps);
+    float rayLen = length(dir);
+    float3 rd = dir / rayLen;
+    float3 L = normalize(frame.sunDir.xyz);
+    float phase = ember_hg_phase(dot(rd, L), vol.phase.x);
+    float3 sun = frame.sunColor.rgb * frame.sunDir.w;
+    float intensity = vol.params.x;
+    float densityAtGround = max(vol.params.z, 0.0);
+    float heightFalloff = vol.params.w;
+
+    // Interleaved gradient noise offsets the first step so the march does not band.
+    float2 pix = in.uv * vol.screen.xy;
+    float jitter = fract(52.9829189 * fract(dot(pix, float2(0.06711056, 0.00583715))));
+
+    float3 scatter = float3(0.0);
+    float transmittance = 1.0;
+    for (int i = 0; i < steps; i++) {
+        float t = (float(i) + jitter) * dt;
+        float3 pos = eye + dir * t;
+        float sigma = densityAtGround * exp(-heightFalloff * max(pos.y, 0.0));
+        float ds = dt * rayLen;
+        float stepT = exp(-sigma * ds);
+        float vis = ember_sun_visibility(pos, frame, shadowMap, shadowSampler);
+        scatter += sun * (transmittance * (1.0 - stepT) * vis * phase);
+        transmittance *= stepT;
+        if (transmittance < 0.01) { break; }
+    }
+    return float4(max(scatter * intensity, 0.0), 1.0);
+}
+
 static inline float3 ember_aces(float3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
@@ -452,9 +538,10 @@ fragment float4 ember_bloom_composite(PostOut in [[stage_in]],
                                       constant PostUniforms &post [[buffer(1)]],
                                       texture2d<float> sceneTex [[texture(0)]],
                                       texture2d<float> bloomTex [[texture(1)]],
-                                      texture2d<float> reflTex [[texture(2)]]) {
+                                      texture2d<float> reflTex [[texture(2)]],
+                                      texture2d<float> volTex [[texture(3)]]) {
     constexpr sampler s(address::clamp_to_edge, filter::linear);
-    float3 scene = sceneTex.sample(s, in.uv).rgb + reflTex.sample(s, in.uv).rgb;
+    float3 scene = sceneTex.sample(s, in.uv).rgb + reflTex.sample(s, in.uv).rgb + volTex.sample(s, in.uv).rgb;
     float3 bloom = bloomTex.sample(s, in.uv).rgb;
     float3 color = scene + bloom * post.params.y;
     color *= post.params.x;

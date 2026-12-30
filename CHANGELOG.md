@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-30 — native volumetric lighting (shadow-map fog march)
+
+### Added
+
+- **Volumetric light pass (`ember_volumetric_fragment`, `volumetricPipeline`):** a half-resolution pass marches 32 steps along each view ray from the eye to the scene depth (from the G-buffer alpha, clamped to 90 m; sky pixels march the full distance) and samples the sun shadow map (one compare tap, bias 0.0015, 1 = lit outside the ±70 m shadow box) at every step. Each step integrates single scattering of sunlight by height fog: density `0.006 /m` at street level falling as `exp(-0.035 * max(y, 0))`, Henyey-Greenstein phase function (`g = 0.6`, forward scattering), and energy-conserving exponential transmittance (`scatter += T * (1 - exp(-sigma * ds)) * visibility * phase * sun`, `T *= exp(-sigma * ds)`). Air in shadow scatters nothing, so the lit air around buildings and vehicles forms visible light shafts around the low sun; the first step is jittered with interleaved gradient noise. A `VolumetricUniforms` struct (intensity, max distance, density, height falloff, anisotropy, steps, far plane, target size; 48 bytes) carries the constants.
+- **Composite (`ember_bloom_composite`):** reads the volumetric target (`texture(3)`) and adds it to the scene colour and the reflection texture before bloom, exposure, vignette and the ACES tonemap.
+- **Renderer (`Renderer.swift`):** `volumetricTarget` (half resolution, `rgba16Float`), `ember_volumetric_fragment` added to the pipeline list, pass 2c encoded between the reflections and the bloom bright pass; `VolumetricUniforms` set from the `VolumetricLight` constants in `EmberCore`.
+- **Reference math and tests (`EmberCore` `Volumetrics.swift`, `VolumetricsTests.swift`):** `VolumetricLight.phase` (Henyey-Greenstein), `.density(atHeight:)` and `.march` (the same constants, step pattern, transmittance and early-out as the shader). 7 new `EmberCore` tests (29 total): phase function values and symmetry, density falloff, the march against the analytic single-scattering result, forward versus backward scattering and radiance scaling, occlusion (dark air, half visibility, a shadow over the first half of the ray), height falloff and the distance clamp, and jitter / step-count invariance.
+- `docs/NATIVE_IOS.md`: renderer and layout descriptions, the volumetric limits, test counts and verification status updated.
+
+### Verified
+
+- Local `swift test` (Swift 6.0.3, Linux): `EmberCore` 29/29, `EmberWorld` 9/9, `EmberGame` 36/36.
+- `swiftc -parse` accepts `Renderer.swift` and `ShaderTypes.swift`; `VolumetricUniforms` is 48 bytes (three `float4`s) in Swift; a script check found balanced braces, parentheses and brackets in `Shaders.metal` and all eleven shader entry point names required by the renderer.
+
+### Not verified / limits
+
+- `Shaders.metal`, `Renderer.swift` and the app were **not compiled for iOS** and not viewed in the Simulator or on a device: there is no Metal compiler in this environment and the macOS CI runners did not start. The shader and the encoder setup were reviewed by hand only; the first build and smoke run must happen on a Mac or on a macOS CI runner.
+- The look of the light shafts (brightness, noise from the 32 jittered steps at half resolution, the haze on the horizon and on dark facades) and the frame cost of the extra shadow-map march are unmeasured. The density, intensity and phase constants are first estimates.
+- Single scattering only, sun only: no ambient or sky in-scattering, no local light sources (street lamps, muzzle flash), one fog layer with height falloff. The shadow map covers a ±70 m box around the camera target, so beyond it the air always counts as lit. The march stops at the depth buffer, so fog in front of the visible surface only.
+
 ## 2026-12-30 — native ray-traced reflections (screen-space ray march)
 
 ### Added
