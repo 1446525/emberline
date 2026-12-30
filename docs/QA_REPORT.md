@@ -8,14 +8,32 @@ Date: 2026-12-29. Environment: Linux container, Node.js 24, headless Chromium (P
 | --- | --- | --- |
 | TypeScript typecheck | `npx tsc --noEmit` | pass (0 errors) |
 | Unit tests | `npm test` | **11 / 11 pass** |
-| Production build | `npm run build` | pass — `dist/app.js` 884,870 bytes (SHA-256 `ef49f4d9…`), `dist/app.css` 25,606 bytes |
-| Gameplay QA (desktop, 1280×720) | `scripts/qa-play.mjs` | **19 / 19 steps**, 0 runtime errors |
-| Touch-layer QA (844×390 iPhone landscape) | `scripts/qa-touch.mjs` | **6 / 6 steps**, 0 runtime errors |
-| Deep gameplay QA | `scripts/qa-deep.mjs` | **22 / 22 steps**, 0 runtime errors (2026-12-29, run 6) |
-| Unsigned iOS device build (IPA) | `ios.yml` run [52613944267](https://github.com/1446525/emberline/actions/runs/52613944267), commit `5b0d81d` | **pass** — IPA 656,293 bytes, SHA-256 `72f9ea4d6540a449a64ed5a1d127ef178c0c208b3b7023d66dac2a616b755317` |
+| Production build | `npm run build` | pass — `dist/app.js` 916,323 bytes (SHA-256 `10114680…`), `dist/app.css` 25,606 bytes, 17 texture PNGs in `dist/textures/` (7.4 MB) — 2026-12-30 graphics pass build |
+| Gameplay QA (desktop, 1280×720) | `scripts/qa-play.mjs` | **19 / 19 steps**, 0 runtime errors (2026-12-30 graphics pass build; 19/19 on the earlier build too) |
+| Touch-layer QA (844×390 iPhone landscape) | `scripts/qa-touch.mjs` | **6 / 6 steps**, 0 runtime errors (2026-12-30 graphics pass build) |
+| Deep gameplay QA | `scripts/qa-deep.mjs` | **22 / 22 steps**, 0 runtime errors (2026-12-30, run 7, graphics pass build; the earlier build passed 22/22 in run 6) |
+| Unsigned iOS device build (IPA) | `ios.yml` run [52660008756](https://github.com/1446525/emberline/actions/runs/52660008756), commit `ccc7789` (graphics pass) | **pass** — IPA 8,392,623 bytes with 17 bundled PNG textures in `web/textures/`, SHA-256 `a09117275c18a181749582bfbd984669db692191193ba785c3de108d8e3cd722`; published as release [v0.2.0](https://github.com/1446525/emberline/releases/tag/v0.2.0) (earlier build: run [52613944267](https://github.com/1446525/emberline/actions/runs/52613944267), commit `5b0d81d`, IPA 656,293 bytes, SHA-256 `72f9ea4d…`) |
 | iOS Simulator build | `ios-sim.yml` run [52613904646](https://github.com/1446525/emberline/actions/runs/52613904646), commit `45364eb` | **pass** — `xcodebuild -sdk iphonesimulator` succeeded |
 | iOS Simulator launch smoke test | `ios/simulator-smoke.py` (runs 52613904646, 52621453479, 52633262617) | **not verified** — every attempt hung in the Simulator boot step on GitHub-hosted runners and was cancelled; the app was not observed running in the Simulator (see below) |
 | Signed IPA | `ios.yml` → `signed-ipa` job | **not available** — no Apple signing credentials; every step of the job is skipped |
+
+## Graphics pass (2026-12-30)
+
+Changes (see `CHANGELOG.md` for details):
+
+- **Bundled PBR texture set** — `scripts/gen-textures.mjs` (pure Node, original procedural art) generates 17 seamless PNG files into `public/textures/` (7.4 MB): 1024² asphalt (albedo, normal, roughness), sidewalk (albedo, normal) and ground detail (albedo, normal); 512² concrete, brick, clay roof tile, standing-seam roof metal and wood planks (albedo + normal each). The build copies them to `dist/textures/` and the iOS build stages them into `web/textures/`, so the IPA carries the textures. `src/world/textureAssets.ts` preloads them before materials are built; missing files fall back to procedural canvas textures.
+- **Facades** (`src/world/facadeTex.ts`) — 1024² (was 512²), more detailed walls, frames, sills, blinds, curtains, AC units, rain streaks and grime; every facade has a tangent-space normal map and keeps its emissive night-window map.
+- **Post-processing** (`src/game/game.ts`) — multisampled half-float HDR target → `UnrealBloomPass` (strength 0.4, radius 0.7, threshold 0.86) → `OutputPass` (ACES + sRGB) on the High and Ultra presets; Low and Medium render directly. Bloom was visible in night/rain frames (glowing lit windows and headlights).
+- **Materials / lighting** — normal maps and roughness map wired into asphalt, sidewalk, ground, concrete and rock; normal maps on roofs, wood and facades; clear-coat `MeshPhysicalMaterial` car paint; brighter glass, rims, chrome; higher night ambient and IBL.
+
+Verification on this build:
+
+- `npm run typecheck` clean; `npm test` 11/11; `npm run build` OK (`dist/app.js` 916,323 bytes, SHA-256 `10114680d0f419134a76bfa2c27e257dc29404292e98b6a94b5b3afd6c753209`, plus 17 PNGs).
+- `qa-play.mjs` 19/19, `qa-touch.mjs` 6/6, `qa-deep.mjs` 22/22 (run 7, log `docs/screenshots/deep/qa-deep-run7.log`, report `docs/screenshots/deep/report.json`, shots `d01`–`d04`), 0 runtime errors.
+- Boot timing logged inside the page under software Chromium: bundled textures 96 ms, game construction 810 ms (the rest of the ~20 s page start in this sandbox is SwiftShader/Chromium startup, not game code).
+- `ios.yml` run [52660008756](https://github.com/1446525/emberline/actions/runs/52660008756) (commit `ccc7789`): unsigned arm64 IPA 8,392,623 bytes, SHA-256 `a0911727…`; the unzipped bundle has 31 files (9,216,442 bytes), including `web/textures/` (17 PNGs, byte-identical to `public/textures/`) and `web/app.js` identical to the QA-tested `dist/app.js`. The IPA and its `.sha256` are attached to release [v0.2.0](https://github.com/1446525/emberline/releases/tag/v0.2.0); the release asset was downloaded again and its SHA-256 matched.
+- Visual review of the fresh captures (`.tmp/qa-play/*.png`, `.tmp/shots/*.png`, `docs/screenshots/deep/d0*.png`): brick/stone/clapboard facades with visible relief and window detail, textured pavement and asphalt with wet sun reflections in rain, peds/cars casting shadows, glowing lit windows and car headlights at night, clear daytime and golden-hour lighting, dust/rain weather and fog.
+- **Not verified:** frame rate on a real iPhone with bloom enabled (High/Ultra) is unmeasured; the iOS Simulator/device runtime is still unverified (see below). The look is still stylized low-poly and far from GTA V: GTA V is a AAA game with hand-made art, native code and a large art budget. This pass adds generated textures, normal maps and bloom on top of the same low-poly geometry; it does not reach GTA V quality.
 
 ## 1. Static checks, unit tests and iOS builds
 
@@ -32,6 +50,8 @@ Info.plist validation (`plistlib.load`), app icon generation (`python3 scripts/m
 - Inspection of the downloaded IPA: `Payload/Emberline.app/Emberline` is a Mach-O 64-bit arm64 executable; the bundle contains `Info.plist`, `Assets.car`, `AppIcon60x60@2x.png`, `AppIcon76x76@2x~ipad.png`, `PkgInfo` and `web/{index.html,app.js,app.css,version.json}`. The bundled `web/app.js` has SHA-256 `ef49f4d90c356fcd00e7ef7dacceb53156833b19e36928b93c90654692fc4d06`, identical to the `dist/app.js` exercised by the QA runs below.
 - Local copy: `release/Emberline-unsigned.ipa`, `release/Emberline-unsigned.ipa.sha256`, `release/build-unsigned.log`.
 - The `signed-ipa` job ran with all steps skipped (no secrets) and the `release` job was skipped (not a tag). **The unsigned IPA cannot be installed on an iPhone until it is re-signed.**
+
+Graphics-pass build (2026-12-30): `ios.yml` run [52660008756](https://github.com/1446525/emberline/actions/runs/52660008756) on commit `ccc7789` succeeded. Artifact `Emberline-unsigned-ipa` (id 18201629935, 8,400,145 bytes ZIP) contains `Emberline-unsigned.ipa` (8,392,623 bytes, SHA-256 `a09117275c18a181749582bfbd984669db692191193ba785c3de108d8e3cd722`, 31 files, 9,216,442 bytes unzipped): the Swift shell (Mach-O arm64), icons, `Info.plist`, `PkgInfo`, `web/{index.html,app.js,app.css,version.json}` and `web/textures/` with the 17 texture PNGs. `web/app.js` SHA-256 `10114680d0f419134a76bfa2c27e257dc29404292e98b6a94b5b3afd6c753209` equals the QA-tested `dist/app.js`, and every bundled PNG is byte-identical to `public/textures/`. The IPA and its checksum are attached to release [v0.2.0](https://github.com/1446525/emberline/releases/tag/v0.2.0) (asset downloaded again: SHA-256 matched). A first run on the same commit (52657784243) was cancelled by GitHub after 15 minutes in the queue, and another queued attempt hit the same runner shortage before 52660008756 got a runner.
 
 ### iOS Simulator smoke test
 

@@ -16,6 +16,11 @@
 - `qa-play.mjs` 19/19, `qa-touch.mjs` 6/6, `qa-deep.mjs` 22/22 (run 7), 0 runtime errors — the same results as before the graphics pass.
 - Visual review of captured frames (title, day, night, rain, driving, deep-QA shots): textured facades with visible brick/block relief and window detail, textured pavement and asphalt with wet reflections, street shadows, glowing night windows and headlights.
 
+### Shipped
+
+- `ios.yml` run 52660008756 (commit `ccc7789`): unsigned arm64 IPA 8,392,623 bytes, SHA-256 `a09117275c18a181749582bfbd984669db692191193ba785c3de108d8e3cd722`. Unzipped it has 31 files (9,216,442 bytes): the Swift shell, icons, `Info.plist`, `PkgInfo`, `web/{index.html,app.js,app.css,version.json}` and `web/textures/` with all 17 PNGs. The bundled `web/app.js` (916,323 bytes, SHA-256 `10114680…`) is identical to the QA-tested `dist/app.js`, and all 17 bundled PNGs are byte-identical to `public/textures/`. Published as release [v0.2.0](https://github.com/1446525/emberline/releases/tag/v0.2.0); the asset was downloaded again and its SHA-256 matched.
+- The IPA is unsigned and cannot be installed on an iPhone until it is re-signed (`docs/SIGNING.md`); it was not run on a device or in the Simulator.
+
 ### Notes
 
 - EMBERLINE is still a stylized low-poly WebGL game. The graphics pass narrows the gap but does not reach GTA V: GTA V uses hand-made art, native code and a large art budget. Real iPhone frame rate with bloom on High/Ultra is still unmeasured.
