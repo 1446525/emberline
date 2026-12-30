@@ -286,7 +286,7 @@ public enum CityGenerator {
             let z = b.lotMinZ + ld * (k == 0 ? 0.32 : 0.7)
             let w = 18 + h1 * 6
             let d = 15 + h2 * 5
-            let h = 6.8 + (h1 > 0.45 ? 3.2 : 0)
+            let h: Float = 6.8 + (h1 > 0.45 ? 3.2 : 0)
             let idx = (k * 2 + baseIdx) % styles.count
             r.add(x: x, z: z, w: w, d: d, h: h, style: styles[idx], roof: .tile)
         }

@@ -90,20 +90,23 @@ final class EmberCoreTests: XCTestCase {
         var stepper = FixedStepper(step: 1.0 / 60.0)
         var steps = 0
         var total: Float = 0
-        // One second of time delivered in uneven 120 Hz frames.
+        // 1.28 s of time delivered in uneven 120 Hz frames (16 ms and 8 ms).
+        var delivered: Float = 0
         for i in 0..<120 {
-            let dt: Float = i % 3 == 0 ? 0.016 : 0.0083333
+            let dt: Float = i % 3 == 0 ? 0.016 : 0.008
+            delivered += dt
             stepper.advance(deltaTime: dt) { s in
                 steps += 1
                 total += s
             }
         }
-        XCTAssertGreaterThanOrEqual(steps, 55)
-        XCTAssertLessThanOrEqual(steps, 65)
+        // 1.28 s at 60 Hz = 76 whole steps; the rest stays in the accumulator.
+        XCTAssertEqual(steps, 76)
         XCTAssertEqual(total, Float(steps) / 60.0, accuracy: 0.0001)
-        // Huge frame gaps are clamped instead of spiralling.
+        XCTAssertEqual(stepper.accumulator, delivered - Float(steps) / 60.0, accuracy: 0.001)
+        // A huge frame gap is clamped to 0.1 s instead of spiralling (0.1 s = 6 steps).
         var burst = 0
         stepper.advance(deltaTime: 5.0) { _ in burst += 1 }
-        XCTAssertLessThanOrEqual(burst, 6)
+        XCTAssertEqual(burst, 6)
     }
 }
