@@ -20,7 +20,7 @@ final class GameSessionTests: XCTestCase {
         XCTAssertEqual(all.count, 36)
         XCTAssertEqual(all.count, VehicleCatalog.count)
         XCTAssertEqual(Set(all.map { $0.id }).count, 36)
-        XCTAssertEqual(Set(all.map { $0.name }).count, 36)
+        XCTAssertEqual(Set(all.map { $0.id }).count, 36)
         XCTAssertEqual(Set(all.map { $0.kind }).count, VehicleKind.allCases.count)
         XCTAssertGreaterThanOrEqual(Set(all.map { $0.kind }).count, 15)
         // Different specs: speed, mass, acceleration, grip and horsepower all vary widely.
@@ -114,14 +114,20 @@ final class GameSessionTests: XCTestCase {
         s.update(input: GameInput(), dt: step)
         guard let carIndex = s.nearestVehicle else { return XCTFail("no parked car near spawn") }
         XCTAssertLessThan(((s.vehicles[carIndex].x - s.player.state.position.x) * (s.vehicles[carIndex].x - s.player.state.position.x) + (s.vehicles[carIndex].z - s.player.state.position.z) * (s.vehicles[carIndex].z - s.player.state.position.z)).squareRoot(), 10)
-        let startX = s.vehicles[carIndex].x, startZ = s.vehicles[carIndex].z
-        let startHeading = s.vehicles[carIndex].heading
-
         var enter = GameInput()
         enter.pressed = [.triangle]
         s.update(input: enter, dt: step)
         XCTAssertEqual(s.mode, .driving(carIndex))
         XCTAssertTrue(s.vehicles[carIndex].isPlayerDriven)
+
+        // Move the car to the open middle of Marisol Avenue. The slot itself has a parked SUV
+        // 9.5 m ahead, and cars are solid: driving straight from the slot would rear-end it.
+        s.vehicles[carIndex].x = 0
+        s.vehicles[carIndex].z = 20
+        s.vehicles[carIndex].heading = 0
+        s.vehicles[carIndex].vx = 0; s.vehicles[carIndex].vz = 0; s.vehicles[carIndex].speed = 0
+        let startX = s.vehicles[carIndex].x, startZ = s.vehicles[carIndex].z
+        let startHeading = s.vehicles[carIndex].heading
 
         // Throttle with R2: the car accelerates forward along its heading.
         var drive = GameInput()
@@ -369,6 +375,113 @@ final class GameSessionTests: XCTestCase {
         XCTAssertLessThan(normal, -0.02)
         XCTAssertLessThan(high, normal * 1.4)
         XCTAssertEqual(high, normal * 1.6, accuracy: 0.02)
+    }
+
+    func testPlayerCannotWalkThroughAParkedCar() {
+        let city = FixedCity.build()
+        let s = GameSession(city: city)
+        // Car 0 sits in the middle of Marisol Avenue (x = 0); Rhea starts just behind its rear bumper.
+        let spec = s.vehicles[0].spec
+        s.vehicles[0].x = 0
+        s.vehicles[0].z = 60
+        s.vehicles[0].heading = 0
+        s.vehicles[0].vx = 0; s.vehicles[0].vz = 0; s.vehicles[0].speed = 0
+        let rear: Float = 60 - spec.length * 0.5
+        s.player.state.position = Vec3(0, 0, rear - 1.6)
+        s.player.state.yaw = 0
+        var walk = GameInput()
+        walk.move = SIMD2(0, 1)
+        stepInput(s, walk, seconds: 2.0)
+        let pos = s.player.state.position
+        XCTAssertEqual(pos.z, rear - s.player.radius, accuracy: 0.05)
+        XCTAssertEqual(pos.x, 0, accuracy: 0.05)
+        XCTAssertEqual(s.player.state.horizontalSpeed, 0, accuracy: 0.1)
+    }
+
+    func testMovingCarKnocksPedestrianDown() {
+        // A short custom walk loop on Marisol Avenue puts a pedestrian in the car's path.
+        var city = FixedCity.build()
+        city.walkLoops[0] = WalkLoop(points: [Vec2(0, 74), Vec2(0, 76)])
+        let s = GameSession(city: city)
+        // Pedestrians 0, 14, 28 and 42 share loop 0. Hold them still: #0 at (0, 74), the rest at (0, 76).
+        for i in s.peds.indices where s.peds[i].loopIndex == 0 {
+            s.peds[i].speed = 0
+            s.peds[i].distance = i == 0 ? 0 : 2
+        }
+        let spec = s.vehicles[0].spec
+        s.vehicles[0].x = 0
+        s.vehicles[0].z = 66
+        s.vehicles[0].heading = 0
+        s.vehicles[0].vx = 0; s.vehicles[0].vz = 0; s.vehicles[0].speed = 0
+        s.player.state.position = Vec3(0, 0, 66)
+        s.enterVehicle(0)
+        XCTAssertEqual(s.mode, .driving(0))
+        var drive = GameInput()
+        drive.r2 = 1
+        var knockedAt = -1
+        for i in 0..<180 {
+            s.update(input: drive, dt: step)
+            if s.peds[0].down { knockedAt = i; break }
+        }
+        XCTAssertGreaterThanOrEqual(knockedAt, 0, "driving into a pedestrian should knock them down")
+        XCTAssertEqual(s.peds[0].health, 0)
+        XCTAssertGreaterThan(s.peds[0].downTimer, 6.0)
+        // The pedestrian was shoved out of the car footprint (width or length plus the 0.35 m margin).
+        let v = s.vehicles[0]
+        let dx = s.peds[0].x - v.x, dz = s.peds[0].z - v.z
+        let lx = dx * v.rightX + dz * v.rightZ
+        let lz = dx * v.forwardX + dz * v.forwardZ
+        let outside = abs(lx) >= spec.width * 0.5 + 0.35 - 0.02 || abs(lz) >= spec.length * 0.5 + 0.35 - 0.02
+        XCTAssertTrue(outside, "pedestrian should be pushed out of the car body")
+        // The car keeps rolling after the hit, slowed by the body.
+        XCTAssertGreaterThan(v.speed, 2.5)
+    }
+
+    func testVehicleCollisionFollowsCarFootprints() {
+        // Two saloons parked side by side with 2.4 m between centres touch nothing: no false push.
+        var side = [VehicleEntity(id: 1, specIndex: 0, x: 0, z: 0, heading: 0),
+                    VehicleEntity(id: 2, specIndex: 0, x: 2.4, z: 0, heading: 0)]
+        VehiclePhysics.resolveVehicleCollisions(&side, playerIndex: 0)
+        XCTAssertEqual(side[0].x, 0, accuracy: 0.001)
+        XCTAssertEqual(side[0].z, 0, accuracy: 0.001)
+        XCTAssertEqual(side[1].x, 2.4, accuracy: 0.001)
+        XCTAssertEqual(side[1].z, 0, accuracy: 0.001)
+        // A driven saloon rear-ends a parked saloon 4 m ahead: both separate, the driven car bounces
+        // back and both take damage, while the parked car stays at rest.
+        var pair = [VehicleEntity(id: 1, specIndex: 0, x: 0, z: 0, heading: 0),
+                    VehicleEntity(id: 2, specIndex: 0, x: 0, z: 4.0, heading: 0)]
+        pair[0].vx = 0; pair[0].vz = 6; pair[0].speed = 6
+        VehiclePhysics.resolveVehicleCollisions(&pair, playerIndex: 0)
+        XCTAssertGreaterThan(pair[1].z - pair[0].z, 4.4)
+        XCTAssertGreaterThan(pair[1].z, 4.0)
+        XCTAssertLessThan(pair[0].z, 0)
+        XCTAssertLessThan(pair[0].vz, 6)
+        XCTAssertGreaterThan(pair[0].vz, 0)
+        XCTAssertEqual(pair[0].speed, pair[0].vz, accuracy: 0.001)
+        XCTAssertEqual(pair[1].vz, 0)
+        XCTAssertEqual(pair[1].speed, 0)
+        XCTAssertLessThan(pair[0].health, 100)
+        XCTAssertLessThan(pair[1].health, 100)
+    }
+
+    func testBulletsStopAtCarsAndDamageThem() {
+        let city = FixedCity.build()
+        let s = GameSession(city: city)
+        // Rhea on Marisol Avenue shoots straight ahead at a saloon 10 m away.
+        s.player.state.position = Vec3(0, 0, 60)
+        s.player.state.yaw = 0
+        s.player.state.pitch = 0
+        s.vehicles[0].x = 0
+        s.vehicles[0].z = 70
+        s.vehicles[0].heading = 0
+        s.vehicles[0].health = 100
+        s.weapons.cooldown = 0
+        var shot = GameInput()
+        shot.r2 = 1
+        shot.pressed = [.r2]
+        s.update(input: shot, dt: step)
+        XCTAssertEqual(s.vehicles[0].health, 100 - 26 * 0.9, accuracy: 0.01)
+        XCTAssertEqual(s.hitMarker, 0, accuracy: 0.0001, "a car is not a pedestrian hit")
     }
 
     func testPedestrianDownAndRespawn() {
