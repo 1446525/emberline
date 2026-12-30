@@ -163,6 +163,33 @@ final class PlayerControllerTests: XCTestCase {
         XCTAssertEqual(fwd.z, 0, accuracy: 0.001)
     }
 
+    func testVehicleBodyBlocksAndSlides() {
+        // A parked saloon (1.86 m wide, 4.65 m long) facing +Z, centred at z = 6 on open ground.
+        let car = OBB(x: 0, z: 6, w: 1.86, d: 4.65, height: 1.42)
+        let rear: Float = 6 - 4.65 * 0.5
+        let twoSeconds = Int((Float(2.0) / step).rounded())
+        let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
+        for _ in 0..<twoSeconds {
+            p.update(input: PlayerInput(move: SIMD2(0, 1)), dt: step, colliders: [], vehicles: [car])
+        }
+        // The player stops against the rear bumper, one body radius from it.
+        XCTAssertEqual(p.state.position.z, rear - p.radius, accuracy: 0.03)
+        XCTAssertEqual(p.state.position.x, 0, accuracy: 0.02)
+        XCTAssertEqual(p.state.horizontalSpeed, 0, accuracy: 0.05)
+        // Diagonal input slides along the bumper instead of sticking.
+        for _ in 0..<Int((Float(0.5) / step).rounded()) {
+            p.update(input: PlayerInput(move: SIMD2(1, 1)), dt: step, colliders: [], vehicles: [car])
+        }
+        XCTAssertEqual(p.state.position.z, rear - p.radius, accuracy: 0.03)
+        XCTAssertLessThan(p.state.position.x, -0.6)
+        // Without the car the same walk continues past that point.
+        let q = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
+        for _ in 0..<twoSeconds {
+            q.update(input: PlayerInput(move: SIMD2(0, 1)), dt: step, colliders: [])
+        }
+        XCTAssertGreaterThan(q.state.position.z, rear + 1.0)
+    }
+
     func testSpawnFromFixedCityIsWalkable() {
         let city = FixedCity.build()
         let p = PlayerController(position: city.spawn, yaw: FixedCityConfig.spawn.heading)
