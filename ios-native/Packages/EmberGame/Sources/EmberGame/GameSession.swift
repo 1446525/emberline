@@ -167,6 +167,8 @@ public final class GameSession {
         for i in peds.indices {
             PedestrianSim.step(&peds[i], dt: dt, loops: city.walkLoops)
         }
+        // Moving cars knock pedestrians down.
+        checkVehiclePedHits()
         // Player character animation phase.
         let spd = player.state.horizontalSpeed
         playerPhase += dt * (1.8 + spd * 1.45)
@@ -194,7 +196,15 @@ public final class GameSession {
         pi.jump = input.wasPressed(.cross)
         pi.dodge = input.wasPressed(.circle)
         pi.aiming = aiming
-        player.update(input: pi, dt: dt, colliders: city.colliders)
+        // Nearby cars block the player like walls do (keep the list short: only cars within reach).
+        let pp = player.state.position
+        var vehicleBoxes: [OBB] = []
+        for v in vehicles {
+            let reach = v.spec.length * 0.6 + 2.5
+            if abs(v.x - pp.x) > reach || abs(v.z - pp.z) > reach { continue }
+            vehicleBoxes.append(vehicleBox(v))
+        }
+        player.update(input: pi, dt: dt, colliders: city.colliders, vehicles: vehicleBoxes)
 
         // Shoot (R2). Automatic weapons fire every interval while held; others need a new press
         // or separate taps. Hip fire is allowed while moving.
@@ -236,7 +246,22 @@ public final class GameSession {
             for box in city.colliders {
                 if let t = box.rayEntry(from: origin, to: end) { wallT = min(wallT, t) }
             }
-            let wallDist = wallT * spec.range
+            // Cars block the shot too: the ray tests each car body as an oriented box.
+            var blockT = wallT
+            var bestVehicle = -1
+            let reach = spec.range + 4
+            for (i, v) in vehicles.enumerated() {
+                let dx = v.x - origin.x, dz = v.z - origin.z
+                if abs(dx) > reach || abs(dz) > reach { continue }
+                // A little taller than the roof (like the web hit volume), so a level shot at
+                // chest height still clips a low car instead of flying over the bonnet.
+                let box = OBB(x: v.x, z: v.z, w: v.spec.width, d: v.spec.length, yaw: v.heading, y0: v.y, height: v.spec.height + 0.3)
+                if let t = box.rayEntry(from: origin, to: end), t < blockT {
+                    blockT = t
+                    bestVehicle = i
+                }
+            }
+            let wallDist = blockT * spec.range
             // Nearest pedestrian along the ray (capsule: 0.36 m radius in XZ, 0.2...1.75 m high).
             var bestT: Float = 1
             var bestPed = -1
@@ -260,6 +285,10 @@ public final class GameSession {
                     peds[bestPed].down = true
                     peds[bestPed].downTimer = 9
                 }
+            } else if bestVehicle >= 0 {
+                // The pellet stopped on a car body: damage the car (shotgun pellets do less each).
+                let dmg = spec.damage * (spec.pellets > 1 ? 0.6 : 0.9)
+                vehicles[bestVehicle].health = max(0, vehicles[bestVehicle].health - dmg)
             }
         }
         weapons.consumeShot()
@@ -271,6 +300,59 @@ public final class GameSession {
     }
 
     private func alongFalloff(_ t: Float) -> Float { clamp(1.2 - t * 0.9, 0.35, 1.0) }
+
+    /// Oriented footprint of a car in the XZ plane (length along its heading).
+    private func vehicleBox(_ v: VehicleEntity) -> OBB {
+        OBB(x: v.x, z: v.z, w: v.spec.width, d: v.spec.length, yaw: v.heading, y0: v.y, height: v.spec.height)
+    }
+
+    /// A moving car that reaches a pedestrian knocks them down and shoves them clear of the body.
+    /// Pedestrians get up again after 9 s, the same rule as a bullet knockdown.
+    private func checkVehiclePedHits() {
+        for i in vehicles.indices {
+            let v = vehicles[i]
+            let speed = abs(v.speed)
+            guard speed > 2.5, v.vx != 0 || v.vz != 0 else { continue }
+            let s = v.spec
+            let hw = s.width * 0.5 + 0.35
+            let hl = s.length * 0.5 + 0.35
+            let reach = hl + hw
+            let fx = v.forwardX, fz = v.forwardZ, rx = v.rightX, rz = v.rightZ
+            var hits = 0
+            for pi in peds.indices {
+                let ped = peds[pi]
+                guard !ped.down else { continue }
+                let dx = ped.x - v.x, dz = ped.z - v.z
+                if abs(dx) > reach || abs(dz) > reach { continue }
+                let lx = dx * rx + dz * rz
+                let lz = dx * fx + dz * fz
+                guard abs(lx) < hw, abs(lz) < hl else { continue }
+                // Push the pedestrian out through the nearest edge of the footprint.
+                let penX = hw - abs(lx), penZ = hl - abs(lz)
+                if penX < penZ {
+                    let side: Float = lx >= 0 ? 1 : -1
+                    peds[pi].x += rx * side * (penX + 0.25)
+                    peds[pi].z += rz * side * (penX + 0.25)
+                } else {
+                    let side: Float = lz >= 0 ? 1 : -1
+                    peds[pi].x += fx * side * (penZ + 0.25)
+                    peds[pi].z += fz * side * (penZ + 0.25)
+                }
+                peds[pi].down = true
+                peds[pi].downTimer = 9
+                peds[pi].health = 0
+                hits += 1
+            }
+            guard hits > 0 else { continue }
+            // Each body costs some speed; the impact sets off the HUD flash and haptic.
+            let loss: Float = min(0.16, 0.035 * Float(hits))
+            vehicles[i].vx *= 1 - loss
+            vehicles[i].vz *= 1 - loss
+            vehicles[i].speed *= 1 - loss
+            vehicles[i].impact = max(vehicles[i].impact, min(1, speed / 14))
+            if drivingIndex == i { onVehicleImpact?(vehicles[i].impact) }
+        }
+    }
 
     private func updateDriving(index: Int, input: GameInput, dt: Float) {
         guard vehicles.indices.contains(index) else { mode = .onFoot; return }
@@ -384,6 +466,11 @@ public final class GameSession {
         for _ in 0..<3 {
             for box in city.colliders where box.top > 0.3 {
                 let res = box.pushCircle(x: x, z: z, radius: player.radius + 0.05)
+                if res.hit { x = res.x; z = res.z }
+            }
+            // Step clear of any other car that is parked right beside the door.
+            for (i, other) in vehicles.enumerated() where i != index {
+                let res = vehicleBox(other).pushCircle(x: x, z: z, radius: player.radius + 0.05)
                 if res.hit { x = res.x; z = res.z }
             }
         }
