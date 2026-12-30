@@ -28,24 +28,24 @@ jobs:
         run: |
           set -euo pipefail
           cat > /tmp/dels.txt <<'DELS'
-ios-native/Emberline/Resources/Textures/asphalt_albedo.png
-ios-native/Emberline/Resources/Textures/asphalt_normal.png
-ios-native/Emberline/Resources/Textures/asphalt_rough.png
-ios-native/Emberline/Resources/Textures/brick_albedo.png
-ios-native/Emberline/Resources/Textures/brick_normal.png
-ios-native/Emberline/Resources/Textures/concrete_albedo.png
-ios-native/Emberline/Resources/Textures/concrete_normal.png
-ios-native/Emberline/Resources/Textures/ground_albedo.png
-ios-native/Emberline/Resources/Textures/ground_normal.png
-ios-native/Emberline/Resources/Textures/roofmetal_albedo.png
-ios-native/Emberline/Resources/Textures/roofmetal_normal.png
-ios-native/Emberline/Resources/Textures/rooftile_albedo.png
-ios-native/Emberline/Resources/Textures/rooftile_normal.png
-ios-native/Emberline/Resources/Textures/sidewalk_albedo.png
-ios-native/Emberline/Resources/Textures/sidewalk_normal.png
-ios-native/Emberline/Resources/Textures/wood_albedo.png
-ios-native/Emberline/Resources/Textures/wood_normal.png
-DELS
+          ios-native/Emberline/Resources/Textures/asphalt_albedo.png
+          ios-native/Emberline/Resources/Textures/asphalt_normal.png
+          ios-native/Emberline/Resources/Textures/asphalt_rough.png
+          ios-native/Emberline/Resources/Textures/brick_albedo.png
+          ios-native/Emberline/Resources/Textures/brick_normal.png
+          ios-native/Emberline/Resources/Textures/concrete_albedo.png
+          ios-native/Emberline/Resources/Textures/concrete_normal.png
+          ios-native/Emberline/Resources/Textures/ground_albedo.png
+          ios-native/Emberline/Resources/Textures/ground_normal.png
+          ios-native/Emberline/Resources/Textures/roofmetal_albedo.png
+          ios-native/Emberline/Resources/Textures/roofmetal_normal.png
+          ios-native/Emberline/Resources/Textures/rooftile_albedo.png
+          ios-native/Emberline/Resources/Textures/rooftile_normal.png
+          ios-native/Emberline/Resources/Textures/sidewalk_albedo.png
+          ios-native/Emberline/Resources/Textures/sidewalk_normal.png
+          ios-native/Emberline/Resources/Textures/wood_albedo.png
+          ios-native/Emberline/Resources/Textures/wood_normal.png
+          DELS
           while IFS= read -r f; do [ -n "$f" ] && rm -f "$f"; done < /tmp/dels.txt
       - name: Commit and push to main
         run: |
