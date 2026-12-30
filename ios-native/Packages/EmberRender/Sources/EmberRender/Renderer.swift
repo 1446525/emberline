@@ -52,6 +52,7 @@ public final class Renderer {
     private var characterMissing: Set<CharacterMeshKey> = []
     private var weaponMeshes: [Int: [(part: WeaponPart, mesh: StaticMesh)]] = [:]
     private var muzzleMesh: StaticMesh?
+    private var loggedFirstFrame = false
 
     public init(device: MTLDevice, city: CityModel, colorPixelFormat: MTLPixelFormat, sampleCount: Int) throws {
         self.device = device
@@ -205,6 +206,10 @@ public final class Renderer {
     // MARK: - Frame
 
     public func draw(in view: MTKView, camera: CameraState, time: Float, snapshot: SessionSnapshot) {
+        if !loggedFirstFrame {
+            loggedFirstFrame = true
+            NSLog("EMBERLINE native: first draw call size=%.0fx%.0f", view.drawableSize.width, view.drawableSize.height)
+        }
         guard let drawable = view.currentDrawable,
               let outPass = view.currentRenderPassDescriptor,
               let commandBuffer = queue.makeCommandBuffer() else { return }

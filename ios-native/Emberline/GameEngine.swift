@@ -31,15 +31,19 @@ final class GameEngine {
     private var logTimer: CFTimeInterval = 0
 
     init(device: MTLDevice, colorPixelFormat: MTLPixelFormat, sampleCount: Int) {
+        let t0 = CACurrentMediaTime()
         let model = FixedCity.build()
         self.city = model
         self.session = GameSession(city: model, settings: ControlSettingsStore.load())
+        let t1 = CACurrentMediaTime()
         do {
             self.renderer = try Renderer(device: device, city: model, colorPixelFormat: colorPixelFormat, sampleCount: sampleCount)
         } catch {
             self.renderer = nil
             hud.errorMessage = "The Metal renderer could not start: \(error)"
+            NSLog("EMBERLINE native: renderer init FAILED: %@", "\(error)")
         }
+        NSLog("EMBERLINE native: init city %.2fs renderer %.2fs", t1 - t0, CACurrentMediaTime() - t1)
 
         // Haptic feedback hooks (only when the Vibration setting is on).
         session.onShotFired = { [weak self] hit in

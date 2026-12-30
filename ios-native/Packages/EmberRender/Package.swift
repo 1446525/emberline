@@ -16,7 +16,8 @@ let package = Package(
         .target(
             name: "EmberRender",
             dependencies: ["EmberCore", "EmberWorld", "EmberGame"],
-            path: "Sources/EmberRender"
+            path: "Sources/EmberRender",
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
         ),
     ]
 )

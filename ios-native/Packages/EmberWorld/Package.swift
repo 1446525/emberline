@@ -11,7 +11,10 @@ let package = Package(
         .package(path: "../EmberCore"),
     ],
     targets: [
-        .target(name: "EmberWorld", dependencies: ["EmberCore"], path: "Sources/EmberWorld"),
+        .target(
+            name: "EmberWorld", dependencies: ["EmberCore"], path: "Sources/EmberWorld",
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+        ),
         .testTarget(name: "EmberWorldTests", dependencies: ["EmberWorld"], path: "Tests/EmberWorldTests"),
     ]
 )

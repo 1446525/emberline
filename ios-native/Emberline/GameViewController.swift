@@ -10,6 +10,7 @@ final class GameViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NSLog("EMBERLINE native: viewDidLoad")
         view.backgroundColor = UIColor(red: 0.043, green: 0.055, blue: 0.078, alpha: 1.0)
 
         guard let device = MTLCreateSystemDefaultDevice() else {
@@ -48,6 +49,7 @@ final class GameViewController: UIViewController {
         view.addSubview(host.view)
         host.didMove(toParent: self)
         self.overlayHost = host
+        NSLog("EMBERLINE native: overlay attached")
     }
 
     override func viewDidAppear(_ animated: Bool) {
