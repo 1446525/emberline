@@ -186,13 +186,13 @@ public final class Renderer {
         guard let resolved = make("SceneResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let depth = make("Depth", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
               let bloomW = make("BloomA", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
-              let bloomB = make("BloomB", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
+              let bloomT = make("BloomB", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
             return false
         }
         sceneResolved = resolved
         depthTarget = depth
         bloomA = bloomW
-        bloomB = bloomB
+        bloomB = bloomT
         if samples > 1 {
             guard let msaa = make("SceneMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private) else { return false }
             sceneMSAA = msaa

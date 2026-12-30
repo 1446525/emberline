@@ -257,23 +257,23 @@ private struct TitleView: View {
                         .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
                         .padding(.bottom, 2)
                     legend("On foot", [
-                        (key: "Left stick", text: "Move"),
-                        (key: "Right stick / drag", text: "Look"),
-                        (key: "✕", text: "Jump"),
-                        (key: "○", text: "Dodge roll"),
-                        (key: "△", text: "Enter nearest car"),
-                        (key: "□", text: "Reload"),
-                        (key: "L1 / L3", text: "Sprint"),
-                        (key: "L2 (hold) / R2", text: "Aim / fire"),
-                        (key: "R1, D-pad → ←", text: "Next / previous weapon"),
+                        ("Left stick", "Move"),
+                        ("Right stick / drag", "Look"),
+                        ("✕", "Jump"),
+                        ("○", "Dodge roll"),
+                        ("△", "Enter nearest car"),
+                        ("□", "Reload"),
+                        ("L1 / L3", "Sprint"),
+                        ("L2 (hold) / R2", "Aim / fire"),
+                        ("R1, D-pad → ←", "Next / previous weapon"),
                     ])
                     legend("Driving", [
-                        (key: "R2 / L2", text: "Throttle / brake + reverse"),
-                        (key: "Left stick", text: "Steer"),
-                        (key: "R1", text: "Handbrake / siren (emergency)"),
-                        (key: "R3", text: "Recentre camera"),
-                        (key: "△", text: "Exit vehicle"),
-                        (key: "Options", text: "Pause"),
+                        ("R2 / L2", "Throttle / brake + reverse"),
+                        ("Left stick", "Steer"),
+                        ("R1", "Handbrake / siren (emergency)"),
+                        ("R3", "Recentre camera"),
+                        ("△", "Exit vehicle"),
+                        ("Options", "Pause"),
                     ])
                 }
                 .padding(16)
@@ -285,19 +285,19 @@ private struct TitleView: View {
         }
     }
 
-    private func legend(_ title: String, _ rows: [(key: String, text: String)]) -> some View {
+    private func legend(_ title: String, _ rows: [(String, String)]) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title.uppercased())
                 .font(.system(size: 10, weight: .heavy, design: .rounded))
                 .foregroundStyle(.white.opacity(0.55))
                 .padding(.top, 2)
-            ForEach(rows, id: \.key) { row in
+            ForEach(rows.indices, id: \.self) { i in
                 HStack(spacing: 8) {
-                    Text(row.key)
+                    Text(rows[i].0)
                         .font(.system(size: 11, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white)
                         .frame(width: 112, alignment: .leading)
-                    Text(row.text)
+                    Text(rows[i].1)
                         .font(.system(size: 11, weight: .medium, design: .rounded))
                         .foregroundStyle(.white.opacity(0.72))
                 }
