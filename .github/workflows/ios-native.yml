@@ -1,0 +1,73 @@
+name: iOS Native
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios-native/**'
+      - '.github/workflows/ios-native.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ios-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Swift core tests (EmberCore, EmberWorld, EmberGame)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swift --version
+
+      - name: Test EmberCore
+        working-directory: ios-native/Packages/EmberCore
+        run: swift test
+
+      - name: Test EmberWorld
+        working-directory: ios-native/Packages/EmberWorld
+        run: swift test
+
+      - name: Test EmberGame
+        working-directory: ios-native/Packages/EmberGame
+        run: swift test
+
+  simulator:
+    name: Build native app for iOS Simulator
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-native
+        run: xcodegen generate
+
+      - name: Build app for Simulator
+        working-directory: ios-native
+        run: |
+          xcodebuild -project Emberline.xcodeproj -scheme Emberline -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build > build-sim.log 2>&1 || {
+            echo "--- build errors ---"
+            grep -n "error:" build-sim.log | head -80
+            echo "--- build tail ---"
+            tail -40 build-sim.log
+            exit 1
+          }
+          echo "Build succeeded"
+          grep -n "BUILD SUCCEEDED" build-sim.log | tail -2
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-native-build-log
+          path: ios-native/build-sim.log
+          if-no-files-found: ignore
