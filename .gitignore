@@ -35,3 +35,13 @@ docs/screenshots/
 
 # local IPA deliverables (downloaded from GitHub Actions)
 release/
+
+# native iOS rebuild (ios-native/)
+ios-native/Emberline.xcodeproj/
+ios-native/Emberline.xcworkspace/
+ios-native/build/
+ios-native/build-*.log
+ios-native/DerivedData/
+ios-native/.build/
+ios-native/Packages/*/.build/
+ios-native/Packages/*/Package.resolved

@@ -1,0 +1,64 @@
+// Structs shared with Shaders.metal. The field order and types here must match the
+// Metal declarations in Emberline/Shaders/Shaders.metal byte for byte.
+import Foundation
+import EmberCore
+
+/// Per-frame constants (288 bytes): matrices, camera basis and lighting.
+public struct FrameUniforms {
+    public var viewProjection: Mat4 = .zero
+    public var lightViewProjection: Mat4 = .zero
+    /// xyz = eye position, w = time in seconds.
+    public var cameraPos: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 0)
+    /// xyz = forward, w = tanHalfFovX.
+    public var cameraForward: SIMD4<Float> = SIMD4<Float>(0, 0, 1, 1)
+    /// xyz = right, w = tanHalfFovY.
+    public var cameraRight: SIMD4<Float> = SIMD4<Float>(1, 0, 0, 1)
+    public var cameraUp: SIMD4<Float> = SIMD4<Float>(0, 1, 0, 0)
+    /// xyz = direction to the sun, w = sun intensity.
+    public var sunDir: SIMD4<Float> = SIMD4<Float>(0, 1, 0, 1)
+    /// rgb = sun colour, w = exposure.
+    public var sunColor: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1)
+    /// rgb = zenith sky colour, w = ambient intensity.
+    public var skyColor: SIMD4<Float> = SIMD4<Float>(0.4, 0.5, 0.8, 0.4)
+    /// rgb = ground bounce colour.
+    public var groundColor: SIMD4<Float> = SIMD4<Float>(0.2, 0.2, 0.2, 0)
+    /// rgb = horizon and fog colour, w = fog density.
+    public var fogColor: SIMD4<Float> = SIMD4<Float>(0.7, 0.7, 0.7, 0.0005)
+
+    public init() {}
+}
+
+/// Per-draw constants (112 bytes).
+public struct DrawUniforms {
+    public var model: Mat4 = .identity
+    /// rgb = tint, a = unused.
+    public var baseColor: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1)
+    /// x = hasAlbedo, y = hasNormal, z = roughness, w = metallic.
+    public var pbr: SIMD4<Float> = SIMD4<Float>(0, 0, 0.8, 0)
+    /// rgb = emissive tint, a = emissive strength.
+    public var emissive: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 0)
+
+    public init() {}
+
+    public init(model: Mat4, baseColor: SIMD4<Float>, pbr: SIMD4<Float>, emissive: SIMD4<Float>) {
+        self.model = model
+        self.baseColor = baseColor
+        self.pbr = pbr
+        self.emissive = emissive
+    }
+}
+
+/// Vertex layout (64 bytes): position @0, normal @16, uv @32, tangent @48.
+public struct EmberVertex {
+    public var position: SIMD3<Float>
+    public var normal: SIMD3<Float>
+    public var uv: SIMD2<Float>
+    public var tangent: SIMD4<Float>
+
+    public init(position: SIMD3<Float>, normal: SIMD3<Float>, uv: SIMD2<Float>, tangent: SIMD4<Float>) {
+        self.position = position
+        self.normal = normal
+        self.uv = uv
+        self.tangent = tangent
+    }
+}

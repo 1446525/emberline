@@ -1,0 +1,75 @@
+// Texture loading: the 17 bundled PBR PNGs (Textures/ in the app bundle) plus the
+// generated facade tiles. Falls back to solid colours when a file is missing.
+import Foundation
+import Metal
+import MetalKit
+import CoreGraphics
+import EmberWorld
+
+struct MaterialDescriptor {
+    var albedo: MTLTexture
+    var normal: MTLTexture?
+    var emissive: MTLTexture?
+    var baseColor: SIMD4<Float>
+    var roughness: Float
+    var metallic: Float
+    var hasAlbedo: Bool
+    var hasNormal: Bool
+    var emissiveStrength: Float
+}
+
+final class TextureLibrary {
+    let device: MTLDevice
+    private let loader: MTKTextureLoader
+    private var pngCache: [String: MTLTexture] = [:]
+    private var facadeCache: [FacadeStyle: (albedo: MTLTexture, emissive: MTLTexture)] = [:]
+    let white: MTLTexture
+    let black: MTLTexture
+
+    init?(device: MTLDevice) {
+        self.device = device
+        self.loader = MTKTextureLoader(device: device)
+        guard let white = TextureLibrary.solidTexture(device: device, r: 255, g: 255, b: 255),
+              let black = TextureLibrary.solidTexture(device: device, r: 0, g: 0, b: 0) else {
+            return nil
+        }
+        self.white = white
+        self.black = black
+    }
+
+    private static func solidTexture(device: MTLDevice, r: UInt8, g: UInt8, b: UInt8) -> MTLTexture? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        desc.usage = .shaderRead
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        var pixels: [UInt8] = [r, g, b, 255]
+        tex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &pixels, bytesPerRow: 4)
+        return tex
+    }
+
+    private func pngTexture(_ name: String, srgb: Bool) -> MTLTexture? {
+        if let cached = pngCache[name] { return cached }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Textures") else { return nil }
+        let opts: [MTKTextureLoader.Option: Any] = [.SRGB: srgb, .generateMipmaps: true, .allocateMipmaps: true]
+        guard let tex = try? loader.newTexture(URL: url, options: opts) else { return nil }
+        pngCache[name] = tex
+        return tex
+    }
+
+    /// Albedo + normal pair for a bundled surface texture ("asphalt", "brick", "concrete", ...).
+    func surface(_ name: String) -> (albedo: MTLTexture, normal: MTLTexture?, hasAlbedo: Bool, hasNormal: Bool) {
+        let albedo = pngTexture("\(name)_albedo", srgb: true)
+        let normal = pngTexture("\(name)_normal", srgb: false)
+        return (albedo ?? white, normal, albedo != nil, normal != nil)
+    }
+
+    /// Albedo + emissive pair for a facade style. Generated on first use.
+    func facade(_ style: FacadeStyle) -> (albedo: MTLTexture, emissive: MTLTexture) {
+        if let pair = facadeCache[style] { return pair }
+        if let pair = FacadeTextures.make(style: style, device: device, loader: loader) {
+            facadeCache[style] = pair
+            return pair
+        }
+        return (white, black)
+    }
+}

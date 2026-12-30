@@ -1,0 +1,61 @@
+# XcodeGen specification for the native EMBERLINE rebuild (Swift + Metal + SwiftUI).
+# Generate the project from this directory:  xcodegen generate
+# Logic packages live in Packages/ (EmberCore, EmberWorld, EmberGame, EmberRender).
+name: Emberline
+options:
+  bundleIdPrefix: com.portcaligo
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+  groupSortPosition: top
+  generateEmptyDirectories: true
+settings:
+  base:
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    SWIFT_STRICT_CONCURRENCY: minimal
+packages:
+  EmberCore:
+    path: Packages/EmberCore
+  EmberWorld:
+    path: Packages/EmberWorld
+  EmberGame:
+    path: Packages/EmberGame
+  EmberRender:
+    path: Packages/EmberRender
+targets:
+  Emberline:
+    type: application
+    platform: iOS
+    sources:
+      - path: Emberline
+        excludes:
+          - "Info.plist"
+          - "Resources/Textures"
+          - "Resources/Textures/**"
+      - path: Emberline/Resources/Textures
+        type: folder
+        optional: true
+    dependencies:
+      - package: EmberCore
+      - package: EmberWorld
+      - package: EmberGame
+      - package: EmberRender
+    settings:
+      base:
+        PRODUCT_NAME: Emberline
+        PRODUCT_BUNDLE_IDENTIFIER: com.portcaligo.emberline.native
+        INFOPLIST_FILE: Emberline/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_OPTIMIZATION_LEVEL: "-O"
+        MTL_FAST_MATH: YES
+    scheme:
+      gatherCoverageData: false
