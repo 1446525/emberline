@@ -20,7 +20,7 @@ final class GameSessionTests: XCTestCase {
         XCTAssertEqual(all.count, 36)
         XCTAssertEqual(all.count, VehicleCatalog.count)
         XCTAssertEqual(Set(all.map { $0.id }).count, 36)
-        XCTAssertEqual(Set(all.map { $0.id }).count, 36)
+        XCTAssertEqual(Set(all.map { $0.name }).count, 36)
         XCTAssertEqual(Set(all.map { $0.kind }).count, VehicleKind.allCases.count)
         XCTAssertGreaterThanOrEqual(Set(all.map { $0.kind }).count, 15)
         // Different specs: speed, mass, acceleration, grip and horsepower all vary widely.
