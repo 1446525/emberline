@@ -1,0 +1,26 @@
+name: Temp sync
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply tarball
+        run: |
+          set -euo pipefail
+          curl -fsSL -m 240 -o /tmp/sync.tar.xz 'https://tmpfiles.org/dl/1798595603.e26db4a8c5490a02/wyAKpe9SbWDl/sync-gfx.tar.xz'
+          echo '6c4bb4b39f456773445b72d5d7210205862d2a343d9ff224473c017ec2ddf816  /tmp/sync.tar.xz' | sha256sum -c -
+          tar -xJf /tmp/sync.tar.xz -C .
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'Graphics pass: bundled PBR textures, facades with normal maps, bloom'
+          git push
