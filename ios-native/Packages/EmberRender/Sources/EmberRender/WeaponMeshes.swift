@@ -33,13 +33,13 @@ private struct WeaponParts {
         builders[part] = g
     }
 
-    func box(_ part: WeaponPart, x: Float, y: Float, z: Float, w: Float, h: Float, l: Float) {
+    mutating func box(_ part: WeaponPart, x: Float, y: Float, z: Float, w: Float, h: Float, l: Float) {
         var g = builders[part] ?? GeometryBuilder()
         g.addBox(minX: x - w * 0.5, maxX: x + w * 0.5, minZ: z - l * 0.5, maxZ: z + l * 0.5, y0: y - h * 0.5, y1: y + h * 0.5)
         builders[part] = g
     }
 
-    func tube(_ part: WeaponPart, x: Float, y: Float, z: Float, radius: Float, length: Float, axis: CylinderAxis = .z, segments: Int = 12) {
+    mutating func tube(_ part: WeaponPart, x: Float, y: Float, z: Float, radius: Float, length: Float, axis: CylinderAxis = .z, segments: Int = 12) {
         var g = builders[part] ?? GeometryBuilder()
         g.addCylinder(center: Vec3(x, y, z), radiusBottom: radius, radiusTop: radius, height: length, segments: segments, axis: axis, caps: true)
         builders[part] = g

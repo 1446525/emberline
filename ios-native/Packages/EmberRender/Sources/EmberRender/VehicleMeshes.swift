@@ -53,13 +53,13 @@ private struct VehicleParts {
         builders[part] = g
     }
 
-    func box(_ part: VehiclePart, x: Float, y: Float, z: Float, w: Float, h: Float, l: Float) {
+    mutating func box(_ part: VehiclePart, x: Float, y: Float, z: Float, w: Float, h: Float, l: Float) {
         var g = builders[part] ?? GeometryBuilder()
         g.addBox(minX: x - w * 0.5, maxX: x + w * 0.5, minZ: z - l * 0.5, maxZ: z + l * 0.5, y0: y - h * 0.5, y1: y + h * 0.5)
         builders[part] = g
     }
 
-    func cylinder(_ part: VehiclePart, x: Float, y: Float, z: Float, radius: Float, bottomRadius: Float? = nil, width: Float, axis: CylinderAxis, segments: Int = 14) {
+    mutating func cylinder(_ part: VehiclePart, x: Float, y: Float, z: Float, radius: Float, bottomRadius: Float? = nil, width: Float, axis: CylinderAxis, segments: Int = 14) {
         var g = builders[part] ?? GeometryBuilder()
         g.addCylinder(center: Vec3(x, y, z), radiusBottom: bottomRadius ?? radius, radiusTop: radius, height: width, segments: segments, axis: axis, caps: true)
         builders[part] = g
