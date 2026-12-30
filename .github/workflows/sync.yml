@@ -1,0 +1,24 @@
+name: Sync docs
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch tarball
+        run: |
+          curl -sSL -m 240 -o /tmp/sync.tar.xz "https://tmpfiles.org/dl/1798597292.4b2af67295bb0230/wqACp6QsI57P/sync-docs.tar.xz"
+          echo "11f7c1894a5674dce0c4a8deeadf5a49c35b28772a9f1c05c82ca8836af60a41  /tmp/sync.tar.xz" | sha256sum -c -
+      - name: Extract and push
+        run: |
+          tar -xJf /tmp/sync.tar.xz -C .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Update docs: graphics pass IPA, release v0.2.0, QA report and checklist"
+          git push
