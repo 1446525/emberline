@@ -37,7 +37,7 @@ jobs:
 
   simulator:
     name: Build native app for iOS Simulator
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
