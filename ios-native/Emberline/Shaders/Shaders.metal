@@ -19,8 +19,9 @@ struct FrameUniforms {
 struct DrawUniforms {
     float4x4 model;
     float4 baseColor;      // rgb = tint
-    float4 pbr;            // x = hasAlbedo, y = hasNormal, z = roughness, w = metallic
+    float4 pbr;            // x = hasAlbedo, y = hasNormal, z = roughness (multiplier with ORM), w = metallic (+ ORM metalness)
     float4 emissive;       // rgb, w = strength
+    float4 extra;          // x = UV tiling, y = normal strength, z = AO strength, w = hasORM
 };
 
 struct PostUniforms {
@@ -132,20 +133,32 @@ fragment SceneOut ember_scene_fragment(SceneInOut in [[stage_in]],
                                      texture2d<float> albedoTex [[texture(0)]],
                                      texture2d<float> normalTex [[texture(1)]],
                                      texture2d<float> emissiveTex [[texture(2)]],
-                                     depth2d<float> shadowMap [[texture(3)]]) {
+                                     depth2d<float> shadowMap [[texture(3)]],
+                                     texture2d<float> ormTex [[texture(4)]]) {
     constexpr sampler texSampler(address::repeat, filter::linear, mip_filter::linear, max_anisotropy(8));
     constexpr sampler shadowSampler(address::clamp_to_edge, filter::linear, compare_func::less_equal);
 
-    float3 albedo = albedoTex.sample(texSampler, in.uv).rgb * draw.baseColor.rgb;
+    // Photoreal textures: UVs can be tiled per material, and the packed ORM map supplies
+    // ambient occlusion (r), roughness (g) and metalness (b) from the scanned material.
+    float2 uv = in.uv * max(draw.extra.x, 0.001);
+    float3 albedo = albedoTex.sample(texSampler, uv).rgb * draw.baseColor.rgb;
     float3 N = normalize(in.normal);
     if (draw.pbr.y > 0.5) {
-        float3 nm = normalTex.sample(texSampler, in.uv).xyz * 2.0 - 1.0;
+        float3 nm = normalTex.sample(texSampler, uv).xyz * 2.0 - 1.0;
+        nm.xy *= max(draw.extra.y, 0.0);
         float3 T = normalize(in.tangent - N * dot(N, in.tangent) + 1e-5);
         float3 B = cross(N, T);
         N = normalize(T * nm.x + B * nm.y + N * nm.z);
     }
+    float ao = 1.0;
     float roughness = clamp(draw.pbr.z, 0.04, 1.0);
     float metallic = clamp(draw.pbr.w, 0.0, 1.0);
+    if (draw.extra.w > 0.5) {
+        float3 orm = ormTex.sample(texSampler, uv).rgb;
+        ao = mix(1.0, orm.r, clamp(draw.extra.z, 0.0, 1.0));
+        roughness = clamp(draw.pbr.z * orm.g, 0.04, 1.0);
+        metallic = clamp(draw.pbr.w + orm.b, 0.0, 1.0);
+    }
 
     float3 L = normalize(frame.sunDir.xyz);
     float3 V = normalize(frame.cameraPos.xyz - in.worldPos);
@@ -175,14 +188,14 @@ fragment SceneOut ember_scene_fragment(SceneInOut in [[stage_in]],
     float reflAmount = clamp(dot(Fv, float3(0.2126, 0.7152, 0.0722)) * specWeight, 0.0, 0.95);
     // Only a part of the environment reflection is added here; ember_ssr_fragment adds the
     // rest from the traced ray (or the same environment on a miss).
-    float3 ambientSpec = env * F * specWeight * 0.30;
-    float3 color = direct + kD * albedo * ambient + ambientSpec;
+    float3 ambientSpec = env * F * specWeight * 0.30 * mix(1.0, ao, 0.6);
+    float3 color = direct + kD * albedo * ambient * ao + ambientSpec;
 
     // Rim light from the sun to lift silhouettes.
     float rim = pow(1.0 - ndv, 3.0) * (0.25 + 0.5 * shadow);
     color += frame.skyColor.rgb * rim * 0.12 * (1.0 - metallic);
 
-    color += emissiveTex.sample(texSampler, in.uv).rgb * draw.emissive.rgb * draw.emissive.w;
+    color += emissiveTex.sample(texSampler, uv).rgb * draw.emissive.rgb * draw.emissive.w;
 
     float dist = distance(frame.cameraPos.xyz, in.worldPos);
     float fd = frame.fogColor.w * dist;

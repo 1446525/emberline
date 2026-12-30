@@ -12,16 +12,24 @@ enum WeaponPart: Hashable {
 }
 
 extension WeaponPart {
-    func descriptor(white: MTLTexture) -> MaterialDescriptor {
+    func descriptor(textures: TextureLibrary) -> MaterialDescriptor {
+        func detail(_ name: String, _ tint: SIMD3<Float>, roughness: Float, metallic: Float = 0, tiling: Float, normalStrength: Float = 1) -> MaterialDescriptor {
+            let s = textures.detail(name)
+            return MaterialDescriptor(albedo: s.albedo, normal: s.normal, emissive: nil, baseColor: SIMD4<Float>(tint.x, tint.y, tint.z, 1), roughness: roughness, metallic: metallic, hasAlbedo: s.hasAlbedo, hasNormal: s.hasNormal, emissiveStrength: 0, orm: s.orm, hasORM: s.hasORM, tiling: tiling, normalStrength: normalStrength)
+        }
         switch self {
         case .metal:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.085, 0.095, 0.11, 1), roughness: 0.28, metallic: 0.9, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            // Satin gunmetal: worn steel scan (scratches, wear) tinted dark blue-grey; full metalness from the ORM map.
+            return detail("metal", SIMD3<Float>(0.115, 0.125, 0.145), roughness: 0.52, tiling: 3.0, normalStrength: 0.55)
         case .polymer:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.028, 0.03, 0.034, 1), roughness: 0.66, metallic: 0.05, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            return detail("polymer", SIMD3<Float>(0.042, 0.045, 0.05), roughness: 0.85, metallic: 0.05, tiling: 4.0, normalStrength: 0.7)
         case .wood:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.26, 0.12, 0.05, 1), roughness: 0.55, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            // Polished rosewood grip / stock: full-colour scanned veneer.
+            let s = textures.detail("gunwood")
+            return MaterialDescriptor(albedo: s.albedo, normal: s.normal, emissive: nil, baseColor: SIMD4<Float>(1.1, 1.05, 1.0, 1), roughness: 1.0, metallic: 0, hasAlbedo: s.hasAlbedo, hasNormal: s.hasNormal, emissiveStrength: 0, orm: s.orm, hasORM: s.hasORM, tiling: 1.0, normalStrength: 0.8)
         case .accent:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.62, 0.50, 0.22, 1), roughness: 0.26, metallic: 0.95, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            // Polished brass / gold accents.
+            return detail("metal", SIMD3<Float>(0.72, 0.58, 0.26), roughness: 0.42, tiling: 4.0, normalStrength: 0.35)
         }
     }
 }

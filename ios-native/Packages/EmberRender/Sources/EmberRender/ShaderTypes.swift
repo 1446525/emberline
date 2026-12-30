@@ -33,18 +33,21 @@ public struct DrawUniforms {
     public var model: Mat4 = .identity
     /// rgb = tint, a = unused.
     public var baseColor: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1)
-    /// x = hasAlbedo, y = hasNormal, z = roughness, w = metallic.
+    /// x = hasAlbedo, y = hasNormal, z = roughness (a multiplier when extra.w = 1), w = metallic (added to the ORM metalness when extra.w = 1).
     public var pbr: SIMD4<Float> = SIMD4<Float>(0, 0, 0.8, 0)
     /// rgb = emissive tint, a = emissive strength.
     public var emissive: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 0)
+    /// x = UV tiling, y = normal strength, z = AO strength, w = 1 when the ORM texture is valid.
+    public var extra: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 0)
 
     public init() {}
 
-    public init(model: Mat4, baseColor: SIMD4<Float>, pbr: SIMD4<Float>, emissive: SIMD4<Float>) {
+    public init(model: Mat4, baseColor: SIMD4<Float>, pbr: SIMD4<Float>, emissive: SIMD4<Float>, extra: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 0)) {
         self.model = model
         self.baseColor = baseColor
         self.pbr = pbr
         self.emissive = emissive
+        self.extra = extra
     }
 }
 

@@ -363,8 +363,32 @@ enum CharacterMeshBuilder {
         return MeshFactory.makeMesh(g, device: device)
     }
 
-    static func descriptor(body: CharacterBody, layer: RigLayer, white: MTLTexture) -> MaterialDescriptor {
+    static func descriptor(body: CharacterBody, layer: RigLayer, textures: TextureLibrary) -> MaterialDescriptor {
         let c = CharacterLayerStyle.color(body: body, layer: layer)
-        return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(c.rgb.x, c.rgb.y, c.rgb.z, 1), roughness: c.roughness, metallic: 0.0, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+        // Scanned cloth / leather / paint detail tinted by the body's own clothing colour.
+        func detail(_ name: String, roughness: Float, metallic: Float = 0, tiling: Float, normalStrength: Float = 1) -> MaterialDescriptor {
+            let s = textures.detail(name)
+            return MaterialDescriptor(albedo: s.albedo, normal: s.normal, emissive: nil, baseColor: SIMD4<Float>(c.rgb.x, c.rgb.y, c.rgb.z, 1), roughness: roughness, metallic: metallic, hasAlbedo: s.hasAlbedo, hasNormal: s.hasNormal, emissiveStrength: 0, orm: s.orm, hasORM: s.hasORM, tiling: tiling, normalStrength: normalStrength)
+        }
+        func plain() -> MaterialDescriptor {
+            MaterialDescriptor(albedo: textures.white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(c.rgb.x, c.rgb.y, c.rgb.z, 1), roughness: c.roughness, metallic: 0.0, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+        }
+        switch layer {
+        case .skin, .hair, .hairSide, .eyes:
+            return plain()
+        case .top:
+            return detail("cotton", roughness: 1.0, tiling: 4.0)
+        case .accent:
+            return detail("fabric", roughness: 1.0, tiling: 5.0, normalStrength: 0.8)
+        case .pants:
+            return detail("fabric", roughness: 1.0, tiling: 5.0)
+        case .shoes:
+            return detail("leather", roughness: 0.9, tiling: 3.0, normalStrength: 0.8)
+        case .hat:
+            if body.hairStyle == .hardhat {
+                return detail("paint", roughness: 1.6, metallic: 0.1, tiling: 3.0, normalStrength: 0.4)
+            }
+            return detail("cotton", roughness: 1.0, tiling: 4.0)
+        }
     }
 }

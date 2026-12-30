@@ -337,7 +337,7 @@ public final class Renderer {
         // Vehicles (per-spec mesh cache, tinted per vehicle).
         for v in vehicles {
             for (part, mesh) in vehicleMeshes(for: v.specIndex) {
-                let d = part.descriptor(paint: v.paint, brakeLights: v.brake, flash: v.flash, emergency: v.emergency, white: textures.white)
+                let d = part.descriptor(paint: v.paint, brakeLights: v.brake, flash: v.flash, emergency: v.emergency, textures: textures)
                 draw(enc, mesh: mesh, descriptor: d, model: v.model)
             }
         }
@@ -346,14 +346,14 @@ public final class Renderer {
             let body = characterBody(c.bodyIndex)
             for part in c.parts {
                 guard let mesh = characterMesh(bodyIndex: c.bodyIndex, body: body, part: part.part, layer: part.layer) else { continue }
-                let d = CharacterMeshBuilder.descriptor(body: body, layer: part.layer, white: textures.white)
+                let d = CharacterMeshBuilder.descriptor(body: body, layer: part.layer, textures: textures)
                 draw(enc, mesh: mesh, descriptor: d, model: c.root * part.model)
             }
         }
         // First-person weapon and muzzle flash.
         if let w = snapshot.weapon {
             for (part, mesh) in weaponMeshes(for: w.weaponIndex) {
-                draw(enc, mesh: mesh, descriptor: part.descriptor(white: textures.white), model: w.model)
+                draw(enc, mesh: mesh, descriptor: part.descriptor(textures: textures), model: w.model)
             }
             if w.muzzleFlash > 0.04, let muzzle = muzzleMesh {
                 let kind = WeaponCatalog.all[((w.weaponIndex % WeaponCatalog.count) + WeaponCatalog.count) % WeaponCatalog.count].kind
@@ -472,7 +472,8 @@ public final class Renderer {
             model: model,
             baseColor: d.baseColor,
             pbr: SIMD4<Float>(d.hasAlbedo ? 1 : 0, d.hasNormal ? 1 : 0, d.roughness, d.metallic),
-            emissive: SIMD4<Float>(d.emissiveColor.x, d.emissiveColor.y, d.emissiveColor.z, d.emissiveStrength)
+            emissive: SIMD4<Float>(d.emissiveColor.x, d.emissiveColor.y, d.emissiveColor.z, d.emissiveStrength),
+            extra: SIMD4<Float>(d.tiling, d.normalStrength, d.aoStrength, d.hasORM ? 1 : 0)
         )
         enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&draw, length: MemoryLayout<DrawUniforms>.stride, index: 2)
@@ -480,6 +481,7 @@ public final class Renderer {
         enc.setFragmentTexture(d.albedo, index: 0)
         enc.setFragmentTexture(d.normal ?? textures.white, index: 1)
         enc.setFragmentTexture(d.emissive ?? textures.black, index: 2)
+        enc.setFragmentTexture(d.orm ?? textures.white, index: 4)
         enc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount, indexType: .uint32, indexBuffer: mesh.indexBuffer, indexBufferOffset: 0)
     }
 

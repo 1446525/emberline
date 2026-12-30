@@ -21,27 +21,33 @@ enum SceneMaterial: Hashable {
 
 extension SceneMaterial {
     func descriptor(in textures: TextureLibrary) -> MaterialDescriptor {
-        func surface(_ name: String, tint: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1), roughness: Float, metallic: Float = 0) -> MaterialDescriptor {
+        func surface(_ name: String, tint: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1), roughness: Float, metallic: Float = 0, tiling: Float = 1, normalStrength: Float = 1, aoStrength: Float = 1) -> MaterialDescriptor {
             let s = textures.surface(name)
-            return MaterialDescriptor(albedo: s.albedo, normal: s.normal, emissive: nil, baseColor: tint, roughness: roughness, metallic: metallic, hasAlbedo: s.hasAlbedo, hasNormal: s.hasNormal, emissiveStrength: 0)
+            return MaterialDescriptor(albedo: s.albedo, normal: s.normal, emissive: nil, baseColor: tint, roughness: roughness, metallic: metallic, hasAlbedo: s.hasAlbedo, hasNormal: s.hasNormal, emissiveStrength: 0, orm: s.orm, hasORM: s.hasORM, tiling: tiling, normalStrength: normalStrength, aoStrength: aoStrength)
+        }
+        func detail(_ name: String, tint: SIMD4<Float>, roughness: Float, metallic: Float = 0, tiling: Float = 1, normalStrength: Float = 1) -> MaterialDescriptor {
+            let s = textures.detail(name)
+            return MaterialDescriptor(albedo: s.albedo, normal: s.normal, emissive: nil, baseColor: tint, roughness: roughness, metallic: metallic, hasAlbedo: s.hasAlbedo, hasNormal: s.hasNormal, emissiveStrength: 0, orm: s.orm, hasORM: s.hasORM, tiling: tiling, normalStrength: normalStrength)
         }
         func solid(_ r: Float, _ g: Float, _ b: Float, roughness: Float, metallic: Float = 0, emissive: Float = 0) -> MaterialDescriptor {
             MaterialDescriptor(albedo: textures.white, normal: nil, emissive: emissive > 0 ? textures.white : nil, baseColor: SIMD4<Float>(r, g, b, 1), roughness: roughness, metallic: metallic, hasAlbedo: false, hasNormal: false, emissiveStrength: emissive)
         }
         switch self {
         case .ground:
-            return surface("ground", tint: SIMD4<Float>(0.82, 0.86, 0.74, 1), roughness: 0.95)
+            // UVs are 1/20 m: tiling 8 makes the 2.51 m grass scan repeat every 2.5 m.
+            return surface("ground", tint: SIMD4<Float>(0.90, 0.92, 0.84, 1), roughness: 1.0, tiling: 8.0)
         case .asphalt:
-            // Damp street: low enough roughness for the reflection pass to show on the road.
-            return surface("asphalt", tint: SIMD4<Float>(0.92, 0.92, 0.95, 1), roughness: 0.42)
+            // Damp street: the scanned asphalt roughness map (mean 0.77) is scaled to ~0.45
+            // so the reflection pass still shows on the road.
+            return surface("asphalt", tint: SIMD4<Float>(0.95, 0.95, 0.98, 1), roughness: 0.58, tiling: 3.0)
         case .sidewalk:
-            return surface("sidewalk", roughness: 0.68)
+            return surface("sidewalk", roughness: 0.9, tiling: 2.2)
         case .curb:
-            return surface("concrete", tint: SIMD4<Float>(0.86, 0.86, 0.84, 1), roughness: 0.72)
+            return surface("concrete", tint: SIMD4<Float>(0.86, 0.86, 0.84, 1), roughness: 1.0, tiling: 1.5)
         case .plaza:
-            return surface("concrete", tint: SIMD4<Float>(0.80, 0.79, 0.76, 1), roughness: 0.72)
+            return surface("plaza", tint: SIMD4<Float>(0.96, 0.94, 0.90, 1), roughness: 0.9, tiling: 2.9)
         case .lawn:
-            return surface("ground", tint: SIMD4<Float>(0.52, 0.78, 0.42, 1), roughness: 0.95)
+            return surface("lawn", tint: SIMD4<Float>(0.95, 0.97, 0.90, 1), roughness: 1.0, tiling: 8.0)
         case .water:
             return solid(0.035, 0.105, 0.15, roughness: 0.07, metallic: 0.35)
         case .markingWhite:
@@ -51,49 +57,52 @@ extension SceneMaterial {
         case .crosswalk:
             return solid(0.88, 0.88, 0.84, roughness: 0.55)
         case .roofFlat:
-            return surface("concrete", tint: SIMD4<Float>(0.46, 0.47, 0.49, 1), roughness: 0.9)
+            return surface("concrete", tint: SIMD4<Float>(0.46, 0.47, 0.49, 1), roughness: 1.0, tiling: 3.0)
         case .roofTile:
-            return surface("rooftile", roughness: 0.82)
+            return surface("rooftile", roughness: 1.0, tiling: 5.0)
         case .roofMetal:
-            return surface("roofmetal", roughness: 0.45, metallic: 0.4)
+            return surface("roofmetal", roughness: 0.85, metallic: 0.15, tiling: 4.0, normalStrength: 0.8)
         case .trim:
-            return surface("concrete", tint: SIMD4<Float>(0.94, 0.90, 0.82, 1), roughness: 0.78)
+            return surface("concrete", tint: SIMD4<Float>(0.94, 0.90, 0.82, 1), roughness: 1.0, tiling: 1.5)
         case .trimDark:
-            return surface("concrete", tint: SIMD4<Float>(0.34, 0.33, 0.32, 1), roughness: 0.82)
+            return surface("concrete", tint: SIMD4<Float>(0.34, 0.33, 0.32, 1), roughness: 1.0, tiling: 1.5)
         case .storefront:
             return solid(0.04, 0.07, 0.10, roughness: 0.08, metallic: 0.2, emissive: 0.0)
         case .door:
-            return solid(0.10, 0.07, 0.05, roughness: 0.55)
+            return surface("wood", tint: SIMD4<Float>(0.32, 0.20, 0.12, 1), roughness: 0.9, tiling: 1.0)
         case .awning(let i):
             let colors: [(Float, Float, Float)] = [(0.62, 0.10, 0.08), (0.08, 0.36, 0.22), (0.10, 0.24, 0.52), (0.82, 0.36, 0.08)]
             let c = colors[Int(i) % colors.count]
-            return solid(c.0, c.1, c.2, roughness: 0.8)
+            // Canvas awnings: scanned cotton weave, tinted per awning, tiled for cloth scale.
+            return detail("cotton", tint: SIMD4<Float>(c.0, c.1, c.2, 1), roughness: 1.0, tiling: 5.0, normalStrength: 1.5)
         case .sign(let i):
             let colors: [(Float, Float, Float)] = [(1.0, 0.72, 0.32), (0.45, 0.82, 1.0), (1.0, 0.32, 0.24)]
             let c = colors[Int(i) % colors.count]
             return MaterialDescriptor(albedo: textures.white, normal: nil, emissive: textures.white, baseColor: SIMD4<Float>(c.0 * 0.35, c.1 * 0.35, c.2 * 0.35, 1), roughness: 0.5, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: 1.5, emissiveColor: SIMD4<Float>(c.0, c.1, c.2, 1))
         case .lampPole:
-            return solid(0.10, 0.11, 0.12, roughness: 0.5, metallic: 0.7)
+            return detail("metal", tint: SIMD4<Float>(0.13, 0.14, 0.155, 1), roughness: 0.7, tiling: 2.0)
         case .lampGlow:
             return solid(1.0, 0.82, 0.55, roughness: 0.4, emissive: 4.0)
         case .treeTrunk:
-            return surface("wood", tint: SIMD4<Float>(0.62, 0.52, 0.42, 1), roughness: 0.9)
+            return surface("bark", tint: SIMD4<Float>(0.82, 0.74, 0.64, 1), roughness: 1.0, tiling: 2.0)
         case .treeLeavesA:
-            return solid(0.10, 0.25, 0.07, roughness: 0.9)
+            // Dense foliage clumps: leafy grass scan tiled over the canopy, tinted deep green.
+            return surface("lawn", tint: SIMD4<Float>(0.52, 0.70, 0.42, 1), roughness: 1.0, tiling: 4.0, normalStrength: 1.2)
         case .treeLeavesB:
-            return solid(0.19, 0.34, 0.10, roughness: 0.9)
+            return surface("lawn", tint: SIMD4<Float>(0.70, 0.84, 0.52, 1), roughness: 1.0, tiling: 4.0, normalStrength: 1.2)
         case .benchWood:
-            return surface("wood", tint: SIMD4<Float>(0.80, 0.62, 0.42, 1), roughness: 0.8)
+            return surface("wood", tint: SIMD4<Float>(0.92, 0.80, 0.64, 1), roughness: 1.0, tiling: 1.0)
         case .hydrantRed:
-            return solid(0.62, 0.08, 0.06, roughness: 0.45)
+            return detail("paint", tint: SIMD4<Float>(0.72, 0.09, 0.07, 1), roughness: 0.75, tiling: 2.0, normalStrength: 0.7)
         case .fountainStone:
-            return surface("concrete", tint: SIMD4<Float>(0.88, 0.85, 0.78, 1), roughness: 0.75)
+            return surface("concrete", tint: SIMD4<Float>(0.88, 0.85, 0.78, 1), roughness: 1.0, tiling: 1.5)
         case .fountainWater:
             return solid(0.10, 0.30, 0.42, roughness: 0.05, metallic: 0.3, emissive: 0.15)
         case .container(let i):
             let colors: [(Float, Float, Float)] = [(0.07, 0.20, 0.42), (0.46, 0.10, 0.08), (0.70, 0.30, 0.07), (0.05, 0.34, 0.36), (0.12, 0.32, 0.15)]
             let c = colors[Int(i) % colors.count]
-            return solid(c.0, c.1, c.2, roughness: 0.55, metallic: 0.25)
+            // Painted corrugated steel: scanned corrugated iron normal / roughness, tinted.
+            return surface("roofmetal", tint: SIMD4<Float>(c.0, c.1, c.2, 1), roughness: 0.9, metallic: 0.2, tiling: 3.0, normalStrength: 0.7)
         case .facade(let style):
             let pair = textures.facade(style)
             let glass = style == .glassDark || style == .glassBlue

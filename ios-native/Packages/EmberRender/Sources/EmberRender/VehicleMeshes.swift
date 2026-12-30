@@ -12,34 +12,45 @@ enum VehiclePart: Hashable {
 }
 
 extension VehiclePart {
-    func descriptor(paint: SIMD3<Float>, brakeLights: Bool, flash: Bool, emergency: Bool, white: MTLTexture) -> MaterialDescriptor {
+    func descriptor(paint: SIMD3<Float>, brakeLights: Bool, flash: Bool, emergency: Bool, textures: TextureLibrary) -> MaterialDescriptor {
+        // Scanned detail set tinted by the part colour; roughness is the multiplier on the ORM roughness map.
+        func detail(_ name: String, _ tint: SIMD3<Float>, roughness: Float, metallic: Float = 0, tiling: Float, normalStrength: Float = 1, aoStrength: Float = 0.85) -> MaterialDescriptor {
+            let s = textures.detail(name)
+            return MaterialDescriptor(albedo: s.albedo, normal: s.normal, emissive: nil, baseColor: SIMD4<Float>(tint.x, tint.y, tint.z, 1), roughness: roughness, metallic: metallic, hasAlbedo: s.hasAlbedo, hasNormal: s.hasNormal, emissiveStrength: 0, orm: s.orm, hasORM: s.hasORM, tiling: tiling, normalStrength: normalStrength, aoStrength: aoStrength)
+        }
+        // Smooth surfaces: glass and the emissive lenses / beacons.
+        func solid(_ r: Float, _ g: Float, _ b: Float, roughness: Float, metallic: Float, emissiveStrength: Float = 0) -> MaterialDescriptor {
+            MaterialDescriptor(albedo: textures.white, normal: nil, emissive: emissiveStrength > 0 ? textures.white : nil, baseColor: SIMD4<Float>(r, g, b, 1), roughness: roughness, metallic: metallic, hasAlbedo: false, hasNormal: false, emissiveStrength: emissiveStrength)
+        }
         switch self {
         case .paint:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(paint.x, paint.y, paint.z, 1), roughness: 0.26, metallic: 0.55, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            // Clear-coated body paint: scanned plate detail (subtle dents, swirls) under the paint colour.
+            let pc = SIMD3<Float>(min(1, paint.x * 1.08), min(1, paint.y * 1.08), min(1, paint.z * 1.08))
+            return detail("paint", pc, roughness: 1.0, metallic: 0.55, tiling: 3.0, normalStrength: 0.45)
         case .glass:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.025, 0.045, 0.065, 1), roughness: 0.06, metallic: 0.35, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            return solid(0.025, 0.045, 0.065, roughness: 0.06, metallic: 0.35)
         case .trim:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.045, 0.047, 0.052, 1), roughness: 0.72, metallic: 0.1, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            return detail("polymer", SIMD3<Float>(0.045, 0.047, 0.052), roughness: 0.8, metallic: 0.1, tiling: 4.0, normalStrength: 0.8)
         case .rubber:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.018, 0.018, 0.019, 1), roughness: 0.95, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            return detail("rubber", SIMD3<Float>(0.030, 0.030, 0.032), roughness: 1.15, metallic: 0, tiling: 8.0, normalStrength: 1.3)
         case .chrome:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.62, 0.64, 0.67, 1), roughness: 0.18, metallic: 1.0, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            return detail("metal", SIMD3<Float>(0.72, 0.74, 0.78), roughness: 0.30, metallic: 0, tiling: 2.0, normalStrength: 0.35)
         case .cargo:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.72, 0.72, 0.70, 1), roughness: 0.5, metallic: 0.25, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            return detail("polymer", SIMD3<Float>(0.82, 0.82, 0.80), roughness: 0.6, metallic: 0.1, tiling: 3.0, normalStrength: 0.7)
         case .lightWhite:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: white, baseColor: SIMD4<Float>(1.0, 0.94, 0.82, 1), roughness: 0.2, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: 2.6)
+            return solid(1.0, 0.94, 0.82, roughness: 0.2, metallic: 0, emissiveStrength: 2.6)
         case .lightRed:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: white, baseColor: SIMD4<Float>(0.8, 0.08, 0.05, 1), roughness: 0.25, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: brakeLights ? 4.2 : 0.9)
+            return solid(0.8, 0.08, 0.05, roughness: 0.25, metallic: 0, emissiveStrength: brakeLights ? 4.2 : 0.9)
         case .sign:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: white, baseColor: SIMD4<Float>(0.55, 0.42, 0.1, 1), roughness: 0.4, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: 2.6)
+            return solid(0.55, 0.42, 0.1, roughness: 0.4, metallic: 0, emissiveStrength: 2.6)
         case .beaconRed:
             let on = emergency && flash
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: white, baseColor: SIMD4<Float>(0.45, 0.04, 0.03, 1), roughness: 0.25, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: on ? 6.0 : 0.15)
+            return solid(0.45, 0.04, 0.03, roughness: 0.25, metallic: 0, emissiveStrength: on ? 6.0 : 0.15)
         case .beaconBlue:
             let on = emergency && !flash
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: white, baseColor: SIMD4<Float>(0.04, 0.12, 0.5, 1), roughness: 0.25, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: on ? 6.0 : 0.15)
+            return solid(0.04, 0.12, 0.5, roughness: 0.25, metallic: 0, emissiveStrength: on ? 6.0 : 0.15)
         case .stripeRed:
-            return MaterialDescriptor(albedo: white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.62, 0.06, 0.05, 1), roughness: 0.35, metallic: 0.3, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
+            return detail("paint", SIMD3<Float>(0.62, 0.06, 0.05), roughness: 1.0, metallic: 0.3, tiling: 3.0, normalStrength: 0.4)
         }
     }
 }

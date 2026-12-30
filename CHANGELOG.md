@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-12-30 — native photoreal textures (CC0 PBR scans, ORM pipeline)
+
+### Added
+
+- **CC0 photoreal texture pack (`ios-native/Emberline/Resources/Textures/`, `ios-native/tools/fetch_photoreal_textures.py`):** 20 Poly Haven texture sets (60 maps, 20.4 MB) replace the 17 procedural PNGs that were copied from the web build. Twelve 1024² world sets: `asphalt` (`asphalt_02`), `sidewalk` (`concrete_pavement_02`), `plaza` (`concrete_pavement_03`), `ground` (`grass_ground`), `lawn` (`leafy_grass`), `concrete` (`concrete_wall_008`), `brick` (`red_brick_03`), `stucco` (`white_stucco`), `rooftile` (`clay_roof_tiles_02`), `roofmetal` (`corrugated_iron_03`), `wood` (`oak_wood_planks`) and `bark` (`pine_bark`). Eight 512² tintable detail sets: `paint` (`blue_metal_plate`), `rubber` (`rubber_tiles`), `polymer` (`rubberized_track`), `fabric` (`denim_fabric`), `cotton` (`cotton_jersey`), `leather` (`brown_leather`), `metal` (`metal_plate_02`) and `gunwood` (`rosewood_veneer1`). Each set has albedo, OpenGL normal and packed ORM (AO in r, roughness in g, metalness in b). Detail albedo maps are grayscale linear-luminance detail (mean ~0.92) for per-part tinting and `detail_paint` roughness is rescaled around 0.30; detail ORM maps are PNG so metalness is exact 0 / 1 and world ORM maps are 4:4:4 JPEG at quality 96. `CREDITS.md` lists every asset, author and the CC0 licence.
+- **Shader and uniforms (`Shaders.metal`, `ShaderTypes.swift`):** `DrawUniforms` gains `extra` (x = UV tiling, y = normal strength, z = AO strength, w = hasORM; struct now 128 bytes). `ember_scene_fragment` samples the ORM texture at `texture(4)`: AO scales ambient diffuse and (at 60 %) ambient specular, roughness is `clamp(pbr.z * orm.g)`, metalness is `clamp(pbr.w + orm.b)`; albedo, normal and emissive sample at `uv * tiling`, and the normal map is scaled by the normal strength.
+- **Texture library (`TextureLibrary.swift`):** `MaterialDescriptor` adds `orm`, `hasORM`, `tiling`, `normalStrength`, `aoStrength`; `surface()` returns albedo + normal + ORM; `detail()` loads the `detail_*` sets. The loader accepts JPEG (PNG fallback) with mipmaps, sRGB albedo and linear normal / ORM. `Renderer.draw` binds ORM at texture index 4 and fills `extra`; vehicle, character and weapon descriptors now receive the texture library.
+- **World materials (`CityMeshes.swift`):** roads (asphalt with roughness multiplier 0.58 on the scanned map, about 0.45 on average for the damp street reflection), pavements, plaza, ground, lawn, concrete curbs / trim / roofs / fountain, clay roof tiles, corrugated metal roofs, oak benches and doors, pine-bark trunks, leafy canopy and containers use scanned maps with per-material UV tiling (e.g. asphalt 3×, ground 8×, roofs 4–5×). Awnings use cotton weave, hydrants and lamp poles use painted / metal detail maps.
+- **Vehicles, characters, weapons:** car paint, trim, tires, chrome, cargo boxes and stripes use scanned detail sets with tiling and tuned normal / roughness; character tops (cotton), accents and trousers (denim), shoes (leather) and hats (cotton or painted hardhat) use cloth / leather / paint detail tinted by the body colours; gunmetal, polymer, rosewood grips and brass accents use metal, polymer and full-colour rosewood scans.
+- **Facades (`FacadeTextures.swift`):** non-glass facade tiles draw the real brick scan (brick styles, 5×5 tiles, tinted per brick style) or real plaster scan (other styles, 4×4 tiles, tinted to the style wall colour) as a base under the procedural windows / trim; normal maps are derived from the textured albedo. Glass curtain walls keep the flat backing.
+- **Validator (`ios-native/tools/validate_textures.py`):** checks that every surface / detail set referenced in Swift exists, has the expected 1024 / 512 size and RGB channels, non-flat albedo, valid tangent-space normals, sensible AO / roughness / metalness, grayscale detail albedo and complete credits rows.
+- `docs/NATIVE_IOS.md`: layout, materials, limits and verification status updated.
+
+### Verified
+
+- `python3 ios-native/tools/validate_textures.py`: passes for all 10 world sets (36 maps) and 8 detail sets (24 maps); credits complete.
+- Local `swift test` (Swift 6.0.3, Linux): `EmberCore` 29/29, `EmberWorld` 9/9, `EmberGame` 36/36.
+- Temporary Linux stub harness (no Metal): `CityMeshes`, `VehicleMeshes`, `CharacterMeshes`, `WeaponMeshes` and `ShaderTypes` compile; 42 world descriptors (21 with ORM), 12 vehicle parts (6 with ORM), 4 weapon parts (all with ORM) and 144 character descriptors (80 with ORM) build with the expected tiling and flags, and `WorldMeshBuilder` still builds 53 static batches.
+- `swiftc -parse` accepts the eight modified `EmberRender` Swift files; a script check found balanced braces / parentheses / brackets, all eleven shader entry points and `texture(4)` in `Shaders.metal`; `DrawUniforms` is 128 bytes in Swift.
+
+### Not verified / limits
+
+- The app was **not launched and not viewed** in the Simulator or on a device: the look of the new textures, the facade bases and the tuned roughness are unverified. GPU cost is unmeasured; the pack adds roughly 190 MB of world textures and 25 MB of detail textures with mipmaps on top of the facade tiles (estimate, not measured on device), and there is no texture streaming.
+- Detail albedo maps are grayscale tinted detail (no colour variation besides the tint) except the rosewood grips; glass, water, lane markings, signs, skin and hair stay untextured solids. There are no displacement / parallax maps, no decals, no wetness / snow / mud masks and no clearcoat layer; facade windows are still drawn procedurally over the scans.
+
 ## 2026-12-30 — native volumetric lighting (shadow-map fog march)
 
 ### Added

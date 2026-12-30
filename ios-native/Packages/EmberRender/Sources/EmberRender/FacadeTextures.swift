@@ -3,6 +3,7 @@
 // derived from the albedo luminance. A tile covers 4 bays x 4 floors = 16 m x 14 m.
 import Foundation
 import CoreGraphics
+import ImageIO
 import Metal
 import MetalKit
 import EmberCore
@@ -87,8 +88,24 @@ enum FacadeTextures {
         fill(albedo, 0, 0, s, s, r.wall)
         fill(emissive, 0, 0, s, s, (0, 0, 0))
 
-        // Brick or stone courses with per-block variation.
-        if r.brick {
+        // Photoreal base: real brick for brick styles, real plaster for painted / stone walls,
+        // tiled and tinted to the style's wall colour. Glass curtain walls keep the flat
+        // backing because the glass panels cover it.
+        let baseImage: CGImage? = r.curtain ? nil : bundleImage(r.brick ? "brick_albedo" : "stucco_albedo")
+        if let image = baseImage {
+            albedo.setBlendMode(.copy)
+            drawTiled(albedo, image: image, tiles: r.brick ? 5 : 4, size: s)
+            albedo.setBlendMode(.multiply)
+            let tint: (CGFloat, CGFloat, CGFloat)
+            if r.brick {
+                tint = brickTint(style)
+            } else {
+                tint = (min(1, r.wall.0 * 1.08), min(1, r.wall.1 * 1.08), min(1, r.wall.2 * 1.08))
+            }
+            fill(albedo, 0, 0, s, s, tint)
+            albedo.setBlendMode(.normal)
+        } else if r.brick {
+            // Fallback: procedural brick courses with per-block variation.
             var y: CGFloat = 0
             var row = 0
             while y < s {
@@ -108,8 +125,8 @@ enum FacadeTextures {
                 y += 32
                 row += 1
             }
-        } else {
-            // Rendered stone panels with joints and subtle stains.
+        } else if r.curtain {
+            // Backing panels behind the curtain wall.
             var y: CGFloat = 0
             var row = 0
             while y < s {
@@ -118,10 +135,6 @@ enum FacadeTextures {
                 while x < s {
                     fill(albedo, x, y, 2.0, 64, (0, 0, 0), 0.07)
                     x += 128
-                }
-                if row % 2 == 0 {
-                    let v = hash2(row, 3, r.seed)
-                    fill(albedo, 0, y + 8, s, 30, (0, 0, 0), CGFloat(0.03 + v * 0.04))
                 }
                 y += 64
                 row += 1
@@ -256,6 +269,34 @@ enum FacadeTextures {
         return (albedoTexture, normalTexture, emissiveTexture)
     }
 
+    /// Relative tint for the real brick texture so each brick style keeps its own colour.
+    private static func brickTint(_ style: FacadeStyle) -> (CGFloat, CGFloat, CGFloat) {
+        switch style {
+        case .brickRed: return (1.0, 0.96, 0.92)
+        case .brickDark: return (0.58, 0.56, 0.60)
+        case .brownstone: return (0.92, 0.78, 0.66)
+        default: return (1.0, 1.0, 1.0)
+        }
+    }
+
+    /// Loads a bundled texture from the app's Textures folder (JPEG, PNG fallback).
+    private static func bundleImage(_ name: String) -> CGImage? {
+        let url = Bundle.main.url(forResource: name, withExtension: "jpg", subdirectory: "Textures")
+            ?? Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Textures")
+        guard let url = url, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    /// Draws an image repeated in a `tiles` x `tiles` grid over the square canvas.
+    private static func drawTiled(_ ctx: CGContext, image: CGImage, tiles: Int, size: CGFloat) {
+        let tile = size / CGFloat(max(1, tiles))
+        for row in 0..<tiles {
+            for col in 0..<tiles {
+                ctx.draw(image, in: CGRect(x: CGFloat(col) * tile, y: CGFloat(row) * tile, width: tile, height: tile))
+            }
+        }
+    }
+
     /// Sobel-style normal map from albedo luminance (recessed glass, proud stone trim).
     private static func makeNormalMap(from ctx: CGContext, loader: MTKTextureLoader) -> MTLTexture? {
         let n = 512
@@ -269,7 +310,7 @@ enum FacadeTextures {
         }
         var out = [UInt8](repeating: 255, count: n * n * 4)
         let step = 2
-        let strength: Float = 3.2
+        let strength: Float = 2.6
         for y in 0..<n {
             for x in 0..<n {
                 let sx = x * step, sy = y * step
