@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-12-30 — native iOS rebuild, milestone 1 (Swift + Metal + SwiftUI)
+
+### Added
+
+- **Native app in `ios-native/`** (XcodeGen `project.yml`, bundle id `com.portcaligo.emberline.native`, iOS 17.0+, iPhone + iPad, landscape, up to 120 Hz). SwiftUI hosts an `MTKView` (`bgra8Unorm_srgb`, 4× MSAA, depth32Float) under a SwiftUI overlay. The existing WebGL game and `ios/` WKWebView shell are unchanged.
+- **Swift packages:** `EmberCore` (Mat4 / Vec3 math, AABB and segment tests, seeded RNG/noise matching `src/core/rng.ts`, fixed 60 Hz stepper), `EmberWorld` (Port Caligo city generator: 8 districts, 25×25 road grid, 7 special sites, block surfaces, district building rules, containers, colliders), `EmberGame` (on-foot player: walk 4.4 m/s, sprint 7.6 m/s, jump, circle-vs-AABB sliding collision, harbor water and world bounds, third-person camera with wall collision), `EmberRender` (Metal renderer).
+- **Metal renderer:** merged static mesh per material (about 20 draw calls), PBR-lite shader (albedo + normal map, Blinn-Phong specular with roughness, hemisphere ambient, golden-hour sun, exponential fog, ACES tonemap), 2048² shadow map with 3×3 PCF and texel snapping, sky shader, runtime Core Graphics facade textures for 16 facade styles, and the 17 PBR PNGs from `public/textures/` bundled and loaded from `Textures/`.
+- **Touch controls and overlay:** dynamic joystick, drag-to-look, RUN / JUMP hold buttons, title screen with START, HUD (FPS, district), pause panel, error banner.
+- **Tests:** 8 `EmberCore` + 5 `EmberWorld` + 10 `EmberGame` XCTest cases; they also run on Linux with `swift test`.
+- **CI `.github/workflows/ios-native.yml`:** `core` job on ubuntu-latest runs the three Swift package test suites; `simulator` job on macos-26 runs `xcodegen generate`, builds for `generic/platform=iOS Simulator`, then boots an iPhone simulator, installs and launches the app, takes a screenshot and uploads `ios-native-build-log`.
+- `docs/NATIVE_IOS.md`, `docs/images/native-title-screen.png`, README updates.
+
+### Verified
+
+- Run [52674200176](https://github.com/1446525/emberline/actions/runs/52674200176) (commit `9c088d5`): both jobs passed.
+  - `core` (ubuntu-26.04, Swift 6.4.3): `EmberCore` 8/8, `EmberWorld` 5/5, `EmberGame` 10/10 tests passed (same result in run [52672093799](https://github.com/1446525/emberline/actions/runs/52672093799) on `e9de7e7`).
+  - `simulator` (macos-26, XcodeGen 2.49.1, Xcode 26.6, iPhoneSimulator 26.5 SDK): `xcodegen generate` OK, `xcodebuild ... build` → `** BUILD SUCCEEDED **`; smoke step booted the iPhone 17 simulator (1 min 33 s), installed and launched the app (`com.portcaligo.emberline.native: 14452`), the process was still running 20 s later, and the artifact `ios-native-build-log` (4,105,630 bytes) contains the build log and `smoke-title.png`.
+  - The screenshot shows the SwiftUI title screen (“EMBERLINE — PORT CALIGO · NATIVE”, START button) over the Metal-rendered city: stucco facade with windows, sidewalk slabs, asphalt street, distant blocks, sky gradient.
+- Earlier compile fixes found and fixed by CI: `Double` → `Float` in `CityGenerator`, `EmberCore.normalize/cross` qualified in `Renderer.swift` (clash with `simd`), camera no longer pulls in 0.3 m in the open, and two test expectations (`FixedStepper`, slide direction) corrected.
+
+### Not yet
+
+- Milestone 1 is an on-foot slice only: no vehicles, traffic, pedestrians, police, missions, interiors, audio, saves, combat, swimming, day/night, weather, bloom or water. Countryside and desert terrain are absent; park blocks, tanks, street props, signs, gantries, doors and lane markings are not generated yet.
+- The Simulator smoke run verified the title screen and process liveness only. Touch input, the START → gameplay → pause flow, player movement in the Simulator, an arm64 device build and frame rate were **not** exercised.
+
 ## 2026-12-30 — graphics pass (v0.2.0)
 
 ### Added

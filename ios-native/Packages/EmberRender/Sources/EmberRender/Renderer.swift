@@ -1,5 +1,6 @@
-// Metal renderer: shadow map pass + sky + opaque PBR-lite scene pass.
-// All work is encoded on the main thread from MTKView's draw callback.
+// Metal renderer: shadow map pass, HDR scene pass (MSAA into rgba16Float), bloom
+// (bright pass + separable blur) and a composite pass (ACES tonemap, vignette) into
+// the drawable. All work is encoded on the main thread from MTKView's draw callback.
 import Foundation
 import Metal
 import MetalKit
@@ -23,30 +24,54 @@ public final class Renderer {
     private let scenePipeline: MTLRenderPipelineState
     private let skyPipeline: MTLRenderPipelineState
     private let shadowPipeline: MTLRenderPipelineState
+    private let brightPipeline: MTLRenderPipelineState
+    private let blurPipeline: MTLRenderPipelineState
+    private let compositePipeline: MTLRenderPipelineState
     private let sceneDepthState: MTLDepthStencilState
     private let skyDepthState: MTLDepthStencilState
     private let shadowDepthState: MTLDepthStencilState
     private let shadowTexture: MTLTexture
-    private let staticBatches: [(material: StaticMaterial, mesh: StaticMesh)]
-    private let playerBatches: [(material: StaticMaterial, mesh: StaticMesh)]
+    private let staticBatches: [(material: SceneMaterial, mesh: StaticMesh)]
+    private let drawableFormat: MTLPixelFormat
+    private let samples: Int
     private let sunDir: Vec3
     private let shadowHalfExtent: Float = 70
 
+    // Offscreen render targets, recreated when the drawable size changes.
+    private var targetWidth = 0
+    private var targetHeight = 0
+    private var sceneMSAA: MTLTexture?
+    private var sceneResolved: MTLTexture?
+    private var depthTarget: MTLTexture?
+    private var bloomA: MTLTexture?
+    private var bloomB: MTLTexture?
+
+    // Dynamic mesh caches.
+    private var vehicleMeshes: [Int: [(part: VehiclePart, mesh: StaticMesh)]] = [:]
+    private var characterMeshes: [CharacterMeshKey: StaticMesh] = [:]
+    private var characterMissing: Set<CharacterMeshKey> = []
+    private var weaponMeshes: [Int: [(part: WeaponPart, mesh: StaticMesh)]] = [:]
+    private var muzzleMesh: StaticMesh?
+
     public init(device: MTLDevice, city: CityModel, colorPixelFormat: MTLPixelFormat, sampleCount: Int) throws {
         self.device = device
+        self.drawableFormat = colorPixelFormat
         self.sunDir = EmberCore.normalize(Vec3(-0.62, 0.34, -0.48))
+        let requested = Swift.max(1, sampleCount)
+        self.samples = device.supportsTextureSampleCount(requested) ? requested : 1
+
         guard let queue = device.makeCommandQueue() else { throw RendererError.noCommandQueue }
         self.queue = queue
         guard let library = device.makeDefaultLibrary() else { throw RendererError.noLibrary }
-        guard let sceneV = library.makeFunction(name: "ember_scene_vertex"),
-              let sceneF = library.makeFunction(name: "ember_scene_fragment"),
-              let skyV = library.makeFunction(name: "ember_sky_vertex"),
-              let skyF = library.makeFunction(name: "ember_sky_fragment"),
-              let shadowV = library.makeFunction(name: "ember_shadow_vertex") else {
-            throw RendererError.missingShader("Shaders.metal")
+        let names = ["ember_scene_vertex", "ember_scene_fragment", "ember_sky_vertex", "ember_sky_fragment",
+                     "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite"]
+        var functions: [String: MTLFunction] = [:]
+        for name in names {
+            guard let fn = library.makeFunction(name: name) else { throw RendererError.missingShader(name) }
+            functions[name] = fn
         }
-        let samples = Swift.max(1, sampleCount)
 
+        // Vertex layout: GeoVertex (position 0, normal 16, uv 32, tangent 48; stride 64).
         let vd = MTLVertexDescriptor()
         vd.attributes[0].format = .float3
         vd.attributes[0].offset = 0
@@ -60,35 +85,49 @@ public final class Renderer {
         vd.attributes[3].format = .float4
         vd.attributes[3].offset = 48
         vd.attributes[3].bufferIndex = 0
-        vd.layouts[0].stride = MemoryLayout<EmberVertex>.stride
+        vd.layouts[0].stride = MemoryLayout<GeoVertex>.stride
         vd.layouts[0].stepFunction = .perVertex
+
+        let hdrFormat: MTLPixelFormat = .rgba16Float
 
         let sceneDesc = MTLRenderPipelineDescriptor()
         sceneDesc.label = "EmberScene"
-        sceneDesc.vertexFunction = sceneV
-        sceneDesc.fragmentFunction = sceneF
+        sceneDesc.vertexFunction = functions["ember_scene_vertex"]
+        sceneDesc.fragmentFunction = functions["ember_scene_fragment"]
         sceneDesc.vertexDescriptor = vd
-        sceneDesc.colorAttachments[0].pixelFormat = colorPixelFormat
+        sceneDesc.colorAttachments[0].pixelFormat = hdrFormat
         sceneDesc.depthAttachmentPixelFormat = .depth32Float
-        sceneDesc.rasterSampleCount = samples
+        sceneDesc.rasterSampleCount = self.samples
         self.scenePipeline = try device.makeRenderPipelineState(descriptor: sceneDesc)
 
         let skyDesc = MTLRenderPipelineDescriptor()
         skyDesc.label = "EmberSky"
-        skyDesc.vertexFunction = skyV
-        skyDesc.fragmentFunction = skyF
-        skyDesc.colorAttachments[0].pixelFormat = colorPixelFormat
+        skyDesc.vertexFunction = functions["ember_sky_vertex"]
+        skyDesc.fragmentFunction = functions["ember_sky_fragment"]
+        skyDesc.colorAttachments[0].pixelFormat = hdrFormat
         skyDesc.depthAttachmentPixelFormat = .depth32Float
-        skyDesc.rasterSampleCount = samples
+        skyDesc.rasterSampleCount = self.samples
         self.skyPipeline = try device.makeRenderPipelineState(descriptor: skyDesc)
 
         let shadowDesc = MTLRenderPipelineDescriptor()
         shadowDesc.label = "EmberShadow"
-        shadowDesc.vertexFunction = shadowV
+        shadowDesc.vertexFunction = functions["ember_shadow_vertex"]
         shadowDesc.fragmentFunction = nil
         shadowDesc.vertexDescriptor = vd
         shadowDesc.depthAttachmentPixelFormat = .depth32Float
         self.shadowPipeline = try device.makeRenderPipelineState(descriptor: shadowDesc)
+
+        func postDescriptor(_ label: String, pixelFormat: MTLPixelFormat) -> MTLRenderPipelineDescriptor {
+            let d = MTLRenderPipelineDescriptor()
+            d.label = label
+            d.vertexFunction = functions["ember_post_vertex"]
+            d.fragmentFunction = functions[label]
+            d.colorAttachments[0].pixelFormat = pixelFormat
+            return d
+        }
+        self.brightPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_bright", pixelFormat: hdrFormat))
+        self.blurPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_blur", pixelFormat: hdrFormat))
+        self.compositePipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_composite", pixelFormat: colorPixelFormat))
 
         guard let sceneDepth = Renderer.makeDepthState(device, compare: .less, write: true),
               let skyDepth = Renderer.makeDepthState(device, compare: .always, write: false),
@@ -111,7 +150,11 @@ public final class Renderer {
         guard let textures = TextureLibrary(device: device) else { throw RendererError.noPipelineResources }
         self.textures = textures
         self.staticBatches = WorldMeshBuilder.build(city: city, device: device)
-        self.playerBatches = PlayerMeshBuilder.build(device: device)
+
+        // Muzzle flash billboard mesh (a small glowing sphere that scales with the flash amount).
+        var flash = GeometryBuilder()
+        flash.addEllipsoid(center: Vec3(0, 0, 0), radii: Vec3(0.05, 0.05, 0.09), segments: 10, rings: 6)
+        self.muzzleMesh = MeshFactory.makeMesh(flash, device: device)
     }
 
     private static func makeDepthState(_ device: MTLDevice, compare: MTLCompareFunction, write: Bool) -> MTLDepthStencilState? {
@@ -121,18 +164,69 @@ public final class Renderer {
         return device.makeDepthStencilState(descriptor: desc)
     }
 
+    // MARK: - Targets
+
+    private func ensureTargets(width: Int, height: Int) -> Bool {
+        if width == targetWidth && height == targetHeight && sceneResolved != nil { return true }
+        targetWidth = width
+        targetHeight = height
+
+        func make(_ label: String, format: MTLPixelFormat, w: Int, h: Int, samples: Int, usage: MTLTextureUsage, storage: MTLStorageMode) -> MTLTexture? {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: max(1, w), height: max(1, h), mipmapped: false)
+            d.textureType = samples > 1 ? .type2DMultisample : .type2D
+            d.sampleCount = samples
+            d.usage = usage
+            d.storageMode = storage
+            let t = device.makeTexture(descriptor: d)
+            t?.label = label
+            return t
+        }
+
+        let hdr: MTLPixelFormat = .rgba16Float
+        guard let resolved = make("SceneResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let depth = make("Depth", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
+              let bloomW = make("BloomA", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let bloomB = make("BloomB", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
+            return false
+        }
+        sceneResolved = resolved
+        depthTarget = depth
+        bloomA = bloomW
+        bloomB = bloomB
+        if samples > 1 {
+            guard let msaa = make("SceneMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private) else { return false }
+            sceneMSAA = msaa
+        } else {
+            sceneMSAA = nil
+        }
+        return true
+    }
+
     // MARK: - Frame
 
-    public func draw(in view: MTKView, camera: CameraState, playerModel: Mat4, time: Float) {
+    public func draw(in view: MTKView, camera: CameraState, time: Float, snapshot: SessionSnapshot) {
         guard let drawable = view.currentDrawable,
-              let pass = view.currentRenderPassDescriptor,
+              let outPass = view.currentRenderPassDescriptor,
               let commandBuffer = queue.makeCommandBuffer() else { return }
 
-        let width = Swift.max(Float(view.drawableSize.width), 1)
-        let height = Swift.max(Float(view.drawableSize.height), 1)
-        var frame = makeFrame(camera: camera, aspect: width / height, time: time)
+        let width = Int(max(view.drawableSize.width, 1))
+        let height = Int(max(view.drawableSize.height, 1))
+        guard ensureTargets(width: width, height: height),
+              let resolved = sceneResolved, let depth = depthTarget,
+              let bloomA = bloomA, let bloomB = bloomB else { return }
 
-        // 1. Shadow map (static world only).
+        let aspect = Float(width) / Float(height)
+        var frame = makeFrame(camera: camera, aspect: aspect, time: time)
+
+        // Gather dynamic draw items once per frame (builds meshes lazily).
+        let vehicles = snapshot.vehicles.map { v -> (specIndex: Int, model: Mat4, paint: SIMD3<Float>, brake: Bool, emergency: Bool, flash: Bool) in
+            (v.specIndex, v.model, v.paint, v.brakeLights, v.emergency, v.flash)
+        }
+        var characters: [(bodyIndex: Int, root: Mat4, parts: [PartDraw])] = []
+        characters.reserveCapacity(snapshot.characters.count)
+        for c in snapshot.characters { characters.append((c.bodyIndex, c.root, c.parts)) }
+
+        // 1. Shadow map: static world, vehicles and characters.
         let shadowPass = MTLRenderPassDescriptor()
         shadowPass.depthAttachment.texture = shadowTexture
         shadowPass.depthAttachment.loadAction = .clear
@@ -144,23 +238,45 @@ public final class Renderer {
             enc.setDepthStencilState(shadowDepthState)
             enc.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             for batch in staticBatches {
-                enc.setVertexBuffer(batch.mesh.vertexBuffer, offset: 0, index: 0)
-                enc.drawIndexedPrimitives(type: .triangle, indexCount: batch.mesh.indexCount, indexType: .uint32, indexBuffer: batch.mesh.indexBuffer, indexBufferOffset: 0)
+                drawShadow(enc, mesh: batch.mesh, model: .identity)
+            }
+            for v in vehicles {
+                for (_, mesh) in vehicleMeshes(for: v.specIndex) {
+                    drawShadow(enc, mesh: mesh, model: v.model)
+                }
+            }
+            for c in characters {
+                let body = characterBody(c.bodyIndex)
+                for part in c.parts {
+                    if let mesh = characterMesh(bodyIndex: c.bodyIndex, body: body, part: part.part, layer: part.layer) {
+                        drawShadow(enc, mesh: mesh, model: c.root * part.model)
+                    }
+                }
             }
             enc.endEncoding()
         }
 
-        // 2. Main pass: sky, city, player.
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1.0)
-        guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+        // 2. Scene pass into the HDR target (MSAA when available, resolved to sceneResolved).
+        let scenePass = MTLRenderPassDescriptor()
+        scenePass.colorAttachments[0].loadAction = .clear
+        scenePass.colorAttachments[0].clearColor = MTLClearColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1.0)
+        scenePass.colorAttachments[0].storeAction = samples > 1 ? .multisampleResolve : .store
+        scenePass.colorAttachments[0].texture = sceneMSAA ?? resolved
+        scenePass.colorAttachments[0].resolveTexture = samples > 1 ? resolved : nil
+        scenePass.depthAttachment.loadAction = .clear
+        scenePass.depthAttachment.clearDepth = 1.0
+        scenePass.depthAttachment.storeAction = .dontCare
+        scenePass.depthAttachment.texture = depth
+
+        guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: scenePass) else {
             commandBuffer.commit()
             return
         }
-        enc.label = "Main"
+        enc.label = "Scene"
         enc.setCullMode(.none)
         enc.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
         enc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        enc.setFragmentTexture(shadowTexture, index: 3)
 
         enc.setRenderPipelineState(skyPipeline)
         enc.setDepthStencilState(skyDepthState)
@@ -168,21 +284,118 @@ public final class Renderer {
 
         enc.setRenderPipelineState(scenePipeline)
         enc.setDepthStencilState(sceneDepthState)
-        enc.setFragmentTexture(shadowTexture, index: 3)
-        for batch in staticBatches {
-            drawBatch(enc, material: batch.material, mesh: batch.mesh, model: .identity)
-        }
-        for batch in playerBatches {
-            drawBatch(enc, material: batch.material, mesh: batch.mesh, model: playerModel)
-        }
 
+        // Static world.
+        for batch in staticBatches {
+            draw(enc, mesh: batch.mesh, descriptor: batch.material.descriptor(in: textures), model: .identity)
+        }
+        // Vehicles (per-spec mesh cache, tinted per vehicle).
+        for v in vehicles {
+            for (part, mesh) in vehicleMeshes(for: v.specIndex) {
+                let d = part.descriptor(paint: v.paint, brakeLights: v.brake, flash: v.flash, emergency: v.emergency, white: textures.white)
+                draw(enc, mesh: mesh, descriptor: d, model: v.model)
+            }
+        }
+        // Characters (per body/part/layer cache).
+        for c in characters {
+            let body = characterBody(c.bodyIndex)
+            for part in c.parts {
+                guard let mesh = characterMesh(bodyIndex: c.bodyIndex, body: body, part: part.part, layer: part.layer) else { continue }
+                let d = CharacterMeshBuilder.descriptor(body: body, layer: part.layer, white: textures.white)
+                draw(enc, mesh: mesh, descriptor: d, model: c.root * part.model)
+            }
+        }
+        // First-person weapon and muzzle flash.
+        if let w = snapshot.weapon {
+            for (part, mesh) in weaponMeshes(for: w.weaponIndex) {
+                draw(enc, mesh: mesh, descriptor: part.descriptor(white: textures.white), model: w.model)
+            }
+            if w.muzzleFlash > 0.04, let muzzle = muzzleMesh {
+                let kind = WeaponCatalog.all[((w.weaponIndex % WeaponCatalog.count) + WeaponCatalog.count) % WeaponCatalog.count].kind
+                let flash = w.muzzleFlash
+                let s = 0.7 + 1.1 * flash
+                let m = w.model * Mat4.translation(Vec3(0, 0.074, muzzleOffset(kind))) * Mat4.scale(Vec3(s, s, s + flash * 0.8))
+                let d = MaterialDescriptor(albedo: textures.white, normal: nil, emissive: textures.white,
+                                           baseColor: SIMD4<Float>(1.0, 0.72, 0.32, 1), roughness: 0.5, metallic: 0,
+                                           hasAlbedo: false, hasNormal: false, emissiveStrength: 5.0 + 9.0 * flash)
+                draw(enc, mesh: muzzle, descriptor: d, model: m)
+            }
+        }
         enc.endEncoding()
+
+        let halfW = Float(max(bloomA.width, 1))
+        let halfH = Float(max(bloomA.height, 1))
+        var post = PostUniforms()
+        post.params = SIMD4<Float>(1.05, 0.85, 0, 0)
+        post.params2 = SIMD4<Float>(1.0, 0.6, aspect, 0.28)
+
+        // 3. Bloom bright pass: sceneResolved -> bloomA.
+        if let enc = postEncoder(commandBuffer, target: bloomA, label: "BloomBright") {
+            enc.setRenderPipelineState(brightPipeline)
+            enc.setFragmentTexture(resolved, index: 0)
+            enc.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+        // 4. Horizontal blur: bloomA -> bloomB.
+        post.params.z = 1.0 / halfW
+        post.params.w = 0.0
+        if let enc = postEncoder(commandBuffer, target: bloomB, label: "BloomBlurH") {
+            enc.setRenderPipelineState(blurPipeline)
+            enc.setFragmentTexture(bloomA, index: 0)
+            enc.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+        // 5. Vertical blur: bloomB -> bloomA.
+        post.params.z = 0.0
+        post.params.w = 1.0 / halfH
+        if let enc = postEncoder(commandBuffer, target: bloomA, label: "BloomBlurV") {
+            enc.setRenderPipelineState(blurPipeline)
+            enc.setFragmentTexture(bloomB, index: 0)
+            enc.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+        // 6. Composite into the drawable: tonemap + bloom + vignette.
+        outPass.colorAttachments[0].loadAction = .dontCare
+        outPass.colorAttachments[0].storeAction = .store
+        guard let out = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) else {
+            commandBuffer.commit()
+            return
+        }
+        out.label = "Composite"
+        out.setRenderPipelineState(compositePipeline)
+        out.setFragmentTexture(resolved, index: 0)
+        out.setFragmentTexture(bloomA, index: 1)
+        out.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
+        out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        out.endEncoding()
+
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
 
-    private func drawBatch(_ enc: MTLRenderCommandEncoder, material: StaticMaterial, mesh: StaticMesh, model: Mat4) {
-        let d = material.descriptor(in: textures)
+    // MARK: - Encoders and draws
+
+    private func postEncoder(_ commandBuffer: MTLCommandBuffer, target: MTLTexture, label: String) -> MTLRenderCommandEncoder? {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass)
+        enc?.label = label
+        return enc
+    }
+
+    private func drawShadow(_ enc: MTLRenderCommandEncoder, mesh: StaticMesh, model: Mat4) {
+        var draw = DrawUniforms(model: model, baseColor: SIMD4<Float>(1, 1, 1, 1), pbr: SIMD4<Float>(0, 0, 1, 0), emissive: SIMD4<Float>(1, 1, 1, 0))
+        enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
+        enc.setVertexBytes(&draw, length: MemoryLayout<DrawUniforms>.stride, index: 2)
+        enc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount, indexType: .uint32, indexBuffer: mesh.indexBuffer, indexBufferOffset: 0)
+    }
+
+    private func draw(_ enc: MTLRenderCommandEncoder, mesh: StaticMesh, descriptor d: MaterialDescriptor, model: Mat4) {
         var draw = DrawUniforms(
             model: model,
             baseColor: d.baseColor,
@@ -198,6 +411,51 @@ public final class Renderer {
         enc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount, indexType: .uint32, indexBuffer: mesh.indexBuffer, indexBufferOffset: 0)
     }
 
+    // MARK: - Dynamic mesh caches
+
+    private func vehicleMeshes(for specIndex: Int) -> [(part: VehiclePart, mesh: StaticMesh)] {
+        let n = VehicleCatalog.count
+        let idx = ((specIndex % n) + n) % n
+        if let cached = vehicleMeshes[idx] { return cached }
+        let built = VehicleMeshBuilder.build(spec: VehicleCatalog.all[idx], device: device)
+        vehicleMeshes[idx] = built
+        return built
+    }
+
+    private func weaponMeshes(for weaponIndex: Int) -> [(part: WeaponPart, mesh: StaticMesh)] {
+        let n = WeaponCatalog.count
+        let idx = ((weaponIndex % n) + n) % n
+        if let cached = weaponMeshes[idx] { return cached }
+        let built = WeaponMeshBuilder.build(weaponIndex: idx, device: device)
+        weaponMeshes[idx] = built
+        return built
+    }
+
+    private func characterMesh(bodyIndex: Int, body: CharacterBody, part: RigPart, layer: RigLayer) -> StaticMesh? {
+        let key = CharacterMeshKey(body: bodyIndex, part: part, layer: layer)
+        if let cached = characterMeshes[key] { return cached }
+        if characterMissing.contains(key) { return nil }
+        if let mesh = CharacterMeshBuilder.build(body: body, part: part, layer: layer, device: device) {
+            characterMeshes[key] = mesh
+            return mesh
+        }
+        characterMissing.insert(key)
+        return nil
+    }
+
+    private func muzzleOffset(_ kind: WeaponKind) -> Float {
+        switch kind {
+        case .pistol: return 0.21
+        case .revolver: return 0.26
+        case .smg: return 0.30
+        case .shotgun: return 0.59
+        case .rifle: return 0.76
+        case .carbine: return 0.62
+        }
+    }
+
+    // MARK: - Frame constants
+
     private func makeFrame(camera: CameraState, aspect: Float, time: Float) -> FrameUniforms {
         let fov = camera.fovYDegrees * Float.pi / 180
         let view = Mat4.lookAt(eye: camera.eye, target: camera.target, up: Vec3(0, 1, 0))
@@ -207,7 +465,7 @@ public final class Renderer {
         var f = FrameUniforms()
         f.viewProjection = proj * view
 
-        // Shadow camera follows the player (camera target), snapped to the shadow texel grid.
+        // Shadow camera follows the camera target, snapped to the shadow texel grid.
         let snap = (shadowHalfExtent * 2) / Float(Renderer.shadowSize)
         let focus = Vec3(
             (camera.target.x / snap).rounded() * snap,
@@ -227,12 +485,12 @@ public final class Renderer {
         f.cameraRight = SIMD4<Float>(right.x, right.y, right.z, tanHalf)
         f.cameraUp = SIMD4<Float>(up.x, up.y, up.z, 0)
 
-        // Golden hour: low warm sun, cool sky fill, thin warm haze.
-        f.sunDir = SIMD4<Float>(sunDir.x, sunDir.y, sunDir.z, 3.0)
-        f.sunColor = SIMD4<Float>(1.0, 0.86, 0.68, 1.05)
-        f.skyColor = SIMD4<Float>(0.40, 0.56, 0.88, 0.46)
-        f.groundColor = SIMD4<Float>(0.24, 0.21, 0.19, 0)
-        f.fogColor = SIMD4<Float>(0.80, 0.66, 0.56, 0.00050)
+        // Late afternoon: warm low sun, cool sky fill, light warm haze.
+        f.sunDir = SIMD4<Float>(sunDir.x, sunDir.y, sunDir.z, 3.2)
+        f.sunColor = SIMD4<Float>(1.0, 0.84, 0.64, 1.0)
+        f.skyColor = SIMD4<Float>(0.34, 0.52, 0.92, 0.50)
+        f.groundColor = SIMD4<Float>(0.26, 0.22, 0.19, 0)
+        f.fogColor = SIMD4<Float>(0.82, 0.66, 0.54, 0.00042)
         return f
     }
 }

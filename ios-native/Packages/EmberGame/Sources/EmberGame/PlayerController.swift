@@ -1,6 +1,6 @@
-// On-foot player: movement, jumping, camera-relative steering, collision against
-// building footprints and water, and the third-person camera.
-// Ported from the walking half of src/game/game.ts (updateOnFoot / camera).
+// On-foot player: acceleration-based movement, jumping, dodge roll, aiming,
+// camera-relative steering, collision against oriented building footprints and the bay,
+// and the third-person camera (with an over-the-shoulder aim mode).
 import Foundation
 import EmberCore
 import EmberWorld
@@ -11,9 +11,15 @@ public struct PlayerState: Equatable {
     public var yaw: Float
     /// Positive pitch looks up. Clamped by the controller.
     public var pitch: Float
+    public var velocityX: Float
+    public var velocityZ: Float
     public var velocityY: Float
     public var onGround: Bool
     public var horizontalSpeed: Float
+    public var dodgeTimer: Float
+    public var dodgeX: Float
+    public var dodgeZ: Float
+    public var aiming: Bool
 }
 
 public struct CameraState: Equatable {
@@ -22,55 +28,122 @@ public struct CameraState: Equatable {
     public var yaw: Float
     public var pitch: Float
     public var fovYDegrees: Float
+
+    public init(eye: Vec3, target: Vec3, yaw: Float, pitch: Float, fovYDegrees: Float) {
+        self.eye = eye
+        self.target = target
+        self.yaw = yaw
+        self.pitch = pitch
+        self.fovYDegrees = fovYDegrees
+    }
 }
 
 public final class PlayerController {
     public var state: PlayerState
 
-    // Tuning. The walk/sprint/jump values match the web build (3.4 m/s walk is
-    // raised slightly here until run cycles land; jump matches the feel).
-    public var walkSpeed: Float = 4.4
-    public var sprintSpeed: Float = 7.6
+    // Tuning. Faster acceleration/deceleration than milestone 1 for a tighter feel.
+    public var walkSpeed: Float = 4.2
+    public var sprintSpeed: Float = 7.4
+    public var aimSpeed: Float = 2.4
+    public var groundAccel: Float = 42
+    public var groundDecel: Float = 36
+    public var airControl: Float = 9
     public var jumpSpeed: Float = 5.5
     public var gravity: Float = 16.0
-    public var radius: Float = 0.45
-    public var lookSensitivity: Float = 0.0035
+    public var radius: Float = 0.42
+    public var lookSensitivity: Float = 0.0034
     public var cameraDistance: Float = 5.6
+    public var aimCameraDistance: Float = 3.1
     public var cameraTargetHeight: Float = 1.65
     public var fovYDegrees: Float = 62
+    public var aimFovYDegrees: Float = 48
     public var minPitch: Float = -0.65
     public var maxPitch: Float = 0.85
     public var worldMargin: Float = 40
+    public var dodgeSpeed: Float = 9.5
+    public var dodgeDuration: Float = 0.34
 
     public init(position: Vec3, yaw: Float) {
-        self.state = PlayerState(position: position, yaw: yaw, pitch: 0.12, velocityY: 0, onGround: true, horizontalSpeed: 0)
+        self.state = PlayerState(position: position, yaw: yaw, pitch: 0.12, velocityX: 0, velocityZ: 0, velocityY: 0,
+                                 onGround: true, horizontalSpeed: 0, dodgeTimer: 0, dodgeX: 0, dodgeZ: 0, aiming: false)
     }
 
-    /// Touch-drag look. dx/dy are in screen points (y grows downward on screen).
-    public func addLook(dx: Float, dy: Float) {
-        state.yaw += dx * lookSensitivity
-        state.pitch = clamp(state.pitch - dy * lookSensitivity, minPitch, maxPitch)
+    /// Look input in "points" (see ControlSettings). Sensitivity is applied by the caller
+    /// through `lookScale`; by default the raw PlayerController sensitivity is used.
+    public func addLook(dx: Float, dy: Float, scale: Float = 1) {
+        // Positive dx turns right (clockwise seen from above).
+        state.yaw += dx * lookSensitivity * scale
+        state.pitch = clamp(state.pitch - dy * lookSensitivity * scale, minPitch, maxPitch)
     }
 
-    public func update(input: PlayerInput, dt: Float, colliders: [AABB]) {
+    public func addLookRadians(yaw deltaYaw: Float, pitch deltaPitch: Float) {
+        state.yaw += deltaYaw
+        state.pitch = clamp(state.pitch + deltaPitch, minPitch, maxPitch)
+    }
+
+    public func update(input: PlayerInput, dt: Float, colliders: [OBB]) {
+        state.aiming = input.aiming
         // Camera-relative wish direction on the ground plane.
         let f = Vec3(fsin(state.yaw), 0, fcos(state.yaw))
         let r = Vec3(-f.z, 0, f.x)
         var wish = f * input.move.y + r * input.move.x
         let wl = length(wish)
         if wl > 1 { wish = wish / wl }
-        let speed: Float = input.sprint ? sprintSpeed : walkSpeed
-        let step = wish * (speed * dt)
+        let speed: Float = input.aiming ? aimSpeed : (input.sprint ? sprintSpeed : walkSpeed)
+
+        // Dodge roll: a short burst along the stick direction (or facing) that overrides normal motion.
+        if input.dodge && state.dodgeTimer <= 0 && state.onGround {
+            state.dodgeTimer = dodgeDuration
+            if wl > 0.1 {
+                state.dodgeX = wish.x / wl
+                state.dodgeZ = wish.z / wl
+            } else {
+                state.dodgeX = f.x
+                state.dodgeZ = f.z
+            }
+            // The roll starts at full speed (no acceleration ramp).
+            state.velocityX = state.dodgeX * dodgeSpeed
+            state.velocityZ = state.dodgeZ * dodgeSpeed
+        }
+
+        let desiredVX: Float
+        let desiredVZ: Float
+        if state.dodgeTimer > 0 {
+            state.dodgeTimer = max(0, state.dodgeTimer - dt)
+            let k = 0.55 + 0.45 * (state.dodgeTimer / dodgeDuration)
+            desiredVX = state.dodgeX * dodgeSpeed * k
+            desiredVZ = state.dodgeZ * dodgeSpeed * k
+        } else {
+            desiredVX = wish.x * speed
+            desiredVZ = wish.z * speed
+        }
+
+        // Accelerate toward the desired velocity (separate accel when pushing, decel when stopping).
+        let accel = state.onGround ? (wl > 0.05 || state.dodgeTimer > 0 ? groundAccel : groundDecel) : airControl
+        let maxDelta = accel * dt
+        let dvx = desiredVX - state.velocityX
+        let dvz = desiredVZ - state.velocityZ
+        let dv = (dvx * dvx + dvz * dvz).squareRoot()
+        if dv <= maxDelta || dv < 1e-5 {
+            state.velocityX = desiredVX
+            state.velocityZ = desiredVZ
+        } else {
+            state.velocityX += dvx / dv * maxDelta
+            state.velocityZ += dvz / dv * maxDelta
+        }
 
         var target = state.position
-        target.x += step.x
-        target.z += step.z
+        target.x += state.velocityX * dt
+        target.z += state.velocityZ * dt
         let resolved = resolveHorizontal(from: state.position, to: target, colliders: colliders)
+        // If a wall cancelled part of the motion, remove that velocity component so we do not stick.
+        if abs(resolved.x - target.x) > 1e-4 { state.velocityX = 0 }
+        if abs(resolved.z - target.z) > 1e-4 { state.velocityZ = 0 }
         target.x = resolved.x
         target.z = resolved.z
 
-        // Vertical motion. The city ground is flat at y = 0 for this milestone.
-        if input.jump && state.onGround {
+        // Vertical motion. The city ground is flat at y = 0.
+        if input.jump && state.onGround && state.dodgeTimer <= 0 {
             state.velocityY = jumpSpeed
             state.onGround = false
         }
@@ -87,13 +160,14 @@ public final class PlayerController {
         }
 
         state.position = target
-        state.horizontalSpeed = wl > 0.01 ? speed * Swift.min(wl, 1) : 0
+        state.horizontalSpeed = (state.velocityX * state.velocityX + state.velocityZ * state.velocityZ).squareRoot()
     }
 
-    private func resolveHorizontal(from old: Vec3, to target: Vec3, colliders: [AABB]) -> (x: Float, z: Float) {
-        let lim = WorldConfig.half - worldMargin
-        var x = clamp(target.x, -lim, lim)
-        var z = clamp(target.z, -lim, lim)
+    private func resolveHorizontal(from old: Vec3, to target: Vec3, colliders: [OBB]) -> (x: Float, z: Float) {
+        let limX0 = FixedCityConfig.minX + 8, limX1 = FixedCityConfig.maxX - 8
+        let limZ0 = FixedCityConfig.minZ + 8, limZ1 = FixedCityConfig.maxZ - 8
+        var x = clamp(target.x, limX0, limX1)
+        var z = clamp(target.z, limZ0, limZ1)
 
         // The bay is not walkable yet (swimming arrives with the water module).
         if inHarborWater(x, z) {
@@ -107,41 +181,34 @@ public final class PlayerController {
             }
         }
 
-        // Push the player out of building footprints (circle vs box, XZ plane).
-        for _ in 0..<2 {
+        // Push the player out of oriented building footprints (circle vs box, XZ plane).
+        for _ in 0..<3 {
             for box in colliders {
-                if box.hi.y <= 0.25 { continue }
-                let loX = box.lo.x - radius
-                let hiX = box.hi.x + radius
-                let loZ = box.lo.z - radius
-                let hiZ = box.hi.z + radius
-                if x > loX && x < hiX && z > loZ && z < hiZ {
-                    let dl = x - loX
-                    let dr = hiX - x
-                    let dn = z - loZ
-                    let df = hiZ - z
-                    let m = Swift.min(Swift.min(dl, dr), Swift.min(dn, df))
-                    if m == dl { x = loX }
-                    else if m == dr { x = hiX }
-                    else if m == dn { z = loZ }
-                    else { z = hiZ }
-                }
+                if box.top <= 0.25 { continue }
+                let res = box.pushCircle(x: x, z: z, radius: radius)
+                if res.hit { x = res.x; z = res.z }
             }
         }
-        return (clamp(x, -lim, lim), clamp(z, -lim, lim))
+        return (clamp(x, limX0, limX1), clamp(z, limZ0, limZ1))
     }
 
     /// Third-person camera with collision: it never sits inside a building.
-    public func camera(colliders: [AABB]) -> CameraState {
-        let target = state.position + Vec3(0, cameraTargetHeight, 0)
+    /// While aiming it moves over the right shoulder and zooms in.
+    public func camera(colliders: [OBB], aiming: Bool? = nil) -> CameraState {
+        let isAiming = aiming ?? state.aiming
+        let f = Vec3(fsin(state.yaw), 0, fcos(state.yaw))
+        let right = Vec3(-f.z, 0, f.x)
+        let shoulder = isAiming ? right * 0.62 : Vec3(0, 0, 0)
+        let target = state.position + Vec3(0, cameraTargetHeight, 0) + shoulder
         let cp = fcos(state.pitch), sp = fsin(state.pitch)
         let forward = Vec3(fsin(state.yaw) * cp, sp, fcos(state.yaw) * cp)
-        var dist = cameraDistance
+        let wanted = isAiming ? aimCameraDistance : cameraDistance
+        var dist = wanted
         var blocked = false
-        let desired = target - forward * cameraDistance
+        let desired = target - forward * wanted
         for box in colliders {
-            if let t = segmentAABB(origin: target, target: desired, box: box) {
-                let d = t * cameraDistance
+            if let t = box.rayEntry(from: target, to: desired) {
+                let d = t * wanted
                 if d < dist {
                     dist = d
                     blocked = true
@@ -153,9 +220,10 @@ public final class PlayerController {
         if blocked {
             dist = Swift.max(1.3, dist - 0.3)
         }
+        // Keep the camera on the near side of the bay edge when the player stands by the water.
         var eye = target - forward * dist
         eye.y = Swift.max(eye.y, 0.45)
-        return CameraState(eye: eye, target: target, yaw: state.yaw, pitch: state.pitch, fovYDegrees: fovYDegrees)
+        return CameraState(eye: eye, target: target, yaw: state.yaw, pitch: state.pitch, fovYDegrees: isAiming ? aimFovYDegrees : fovYDegrees)
     }
 
     /// Model matrix for the visible character (built facing +Z at the origin).

@@ -1,9 +1,9 @@
-// Structs shared with Shaders.metal. The field order and types here must match the
-// Metal declarations in Emberline/Shaders/Shaders.metal byte for byte.
+// Structs shared with Shaders.metal. Field order and types must match the Metal
+// declarations in Emberline/Shaders/Shaders.metal byte for byte.
 import Foundation
 import EmberCore
 
-/// Per-frame constants (288 bytes): matrices, camera basis and lighting.
+/// Per-frame constants: matrices, camera basis and lighting.
 public struct FrameUniforms {
     public var viewProjection: Mat4 = .zero
     public var lightViewProjection: Mat4 = .zero
@@ -28,7 +28,7 @@ public struct FrameUniforms {
     public init() {}
 }
 
-/// Per-draw constants (112 bytes).
+/// Per-draw constants.
 public struct DrawUniforms {
     public var model: Mat4 = .identity
     /// rgb = tint, a = unused.
@@ -48,17 +48,17 @@ public struct DrawUniforms {
     }
 }
 
-/// Vertex layout (64 bytes): position @0, normal @16, uv @32, tangent @48.
-public struct EmberVertex {
-    public var position: SIMD3<Float>
-    public var normal: SIMD3<Float>
-    public var uv: SIMD2<Float>
-    public var tangent: SIMD4<Float>
+/// Full-screen post-processing constants.
+public struct PostUniforms {
+    /// x = exposure, y = bloom strength, z = blur direction X, w = blur direction Y.
+    public var params: SIMD4<Float> = SIMD4<Float>(1.05, 0.85, 0, 0)
+    /// x = bloom threshold, y = knee, z = aspect, w = vignette.
+    public var params2: SIMD4<Float> = SIMD4<Float>(1.0, 0.6, 1.0, 0.28)
 
-    public init(position: SIMD3<Float>, normal: SIMD3<Float>, uv: SIMD2<Float>, tangent: SIMD4<Float>) {
-        self.position = position
-        self.normal = normal
-        self.uv = uv
-        self.tangent = tangent
+    public init() {}
+
+    public init(params: SIMD4<Float>, params2: SIMD4<Float>) {
+        self.params = params
+        self.params2 = params2
     }
 }

@@ -6,10 +6,10 @@ import EmberWorld
 final class PlayerControllerTests: XCTestCase {
     private let step: Float = 1.0 / 60.0
 
-    private func run(_ player: PlayerController, _ seconds: Float, move: SIMD2<Float> = .zero, sprint: Bool = false, colliders: [AABB] = [], jumpOnStep: Int? = nil) {
+    private func run(_ player: PlayerController, _ seconds: Float, move: SIMD2<Float> = .zero, sprint: Bool = false, aiming: Bool = false, colliders: [OBB] = [], jumpOnStep: Int? = nil, dodgeOnStep: Int? = nil) {
         let steps = Int((seconds / step).rounded())
         for i in 0..<steps {
-            player.update(input: PlayerInput(move: move, jump: i == jumpOnStep, sprint: sprint), dt: step, colliders: colliders)
+            player.update(input: PlayerInput(move: move, jump: i == jumpOnStep, sprint: sprint, dodge: i == dodgeOnStep, aiming: aiming), dt: step, colliders: colliders)
         }
     }
 
@@ -17,7 +17,8 @@ final class PlayerControllerTests: XCTestCase {
         let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
         run(p, 1.0, move: SIMD2(0, 1))
         XCTAssertEqual(p.state.position.x, 0, accuracy: 0.01)
-        XCTAssertEqual(p.state.position.z, p.walkSpeed, accuracy: 0.05)
+        // Short acceleration ramp (about 0.1 s), then constant walk speed.
+        XCTAssertEqual(p.state.position.z, p.walkSpeed * 0.95, accuracy: 0.15)
         XCTAssertEqual(p.state.horizontalSpeed, p.walkSpeed, accuracy: 0.01)
         XCTAssertEqual(p.state.position.y, 0)
     }
@@ -26,20 +27,44 @@ final class PlayerControllerTests: XCTestCase {
         let walk = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
         run(walk, 1.0, move: SIMD2(1, 1))
         let travelled = length(Vec3(walk.state.position.x, 0, walk.state.position.z))
-        XCTAssertEqual(travelled, walk.walkSpeed, accuracy: 0.08)
+        XCTAssertEqual(travelled, walk.walkSpeed * 0.95, accuracy: 0.18)
 
         let runP = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
         run(runP, 1.0, move: SIMD2(0, 1), sprint: true)
-        XCTAssertEqual(runP.state.position.z, runP.sprintSpeed, accuracy: 0.08)
-        XCTAssertGreaterThan(runP.state.position.z, walk.state.position.z)
+        XCTAssertGreaterThan(runP.state.position.z, walk.state.position.z + 1.5)
+        XCTAssertEqual(runP.state.horizontalSpeed, runP.sprintSpeed, accuracy: 0.05)
+    }
+
+    func testAimingSlowsMovement() {
+        let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
+        run(p, 1.0, move: SIMD2(0, 1), aiming: true)
+        XCTAssertEqual(p.state.horizontalSpeed, p.aimSpeed, accuracy: 0.05)
+        XCTAssertTrue(p.state.aiming)
     }
 
     func testStrafingFollowsYaw() {
         // Facing -Z (yaw = pi): strafing right moves toward +X.
         let p = PlayerController(position: Vec3(0, 0, 0), yaw: Float.pi)
         run(p, 1.0, move: SIMD2(1, 0))
-        XCTAssertEqual(p.state.position.x, p.walkSpeed, accuracy: 0.05)
+        XCTAssertEqual(p.state.position.x, p.walkSpeed * 0.95, accuracy: 0.15)
         XCTAssertEqual(p.state.position.z, 0, accuracy: 0.05)
+    }
+
+    func testDeceleratesToAStop() {
+        let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
+        run(p, 1.0, move: SIMD2(0, 1))
+        run(p, 0.5)
+        XCTAssertEqual(p.state.horizontalSpeed, 0, accuracy: 0.01)
+    }
+
+    func testDodgeRollBurstAndRecovery() {
+        let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
+        p.update(input: PlayerInput(move: SIMD2(0, 1), dodge: true), dt: step, colliders: [])
+        XCTAssertGreaterThan(p.state.horizontalSpeed, p.sprintSpeed)
+        XCTAssertGreaterThan(p.state.dodgeTimer, 0)
+        run(p, 0.5, move: SIMD2(0, 1))
+        XCTAssertEqual(p.state.dodgeTimer, 0)
+        XCTAssertEqual(p.state.horizontalSpeed, p.walkSpeed, accuracy: 0.1)
     }
 
     func testLookClampsPitch() {
@@ -50,6 +75,10 @@ final class PlayerControllerTests: XCTestCase {
         XCTAssertEqual(p.state.pitch, p.maxPitch)
         p.addLook(dx: 0, dy: 100000)
         XCTAssertEqual(p.state.pitch, p.minPitch)
+        // A scale of 2 doubles the look speed (used for the sensitivity setting).
+        let q = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
+        q.addLook(dx: 50, dy: 0, scale: 2)
+        XCTAssertEqual(q.state.yaw, 2 * 50 * q.lookSensitivity, accuracy: 0.0001)
     }
 
     func testJumpAndLand() {
@@ -73,7 +102,7 @@ final class PlayerControllerTests: XCTestCase {
 
     func testBuildingCollisionBlocksAndSlides() {
         // A 4 x 4 building footprint from z = 4 to z = 8, x = -2 to 2.
-        let wall = AABB(x: 0, z: 6, w: 4, d: 4, h: 10)
+        let wall = OBB(x: 0, z: 6, w: 4, d: 4, height: 10)
         let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
         run(p, 2.0, move: SIMD2(0, 1), colliders: [wall])
         XCTAssertEqual(p.state.position.z, 4 - p.radius, accuracy: 0.02)
@@ -83,21 +112,30 @@ final class PlayerControllerTests: XCTestCase {
         // At yaw 0 the player faces +Z, so stick-right moves toward -X.
         run(p, 0.5, move: SIMD2(1, 1), colliders: [wall])
         XCTAssertEqual(p.state.position.z, 4 - p.radius, accuracy: 0.02)
-        XCTAssertLessThan(p.state.position.x, -1.0)
-        XCTAssertEqual(p.state.position.x, -0.5 * p.walkSpeed / Float(2).squareRoot(), accuracy: 0.05)
+        XCTAssertLessThan(p.state.position.x, -1.2)
+        XCTAssertGreaterThan(p.state.position.x, -0.5 * p.walkSpeed / Float(2).squareRoot() - 0.05)
+    }
+
+    func testRotatedBuildingBlocksAtAnyAngle() {
+        // Same footprint rotated 45 degrees: the player slides off the angled face.
+        let wall = OBB(x: 0, z: 6, w: 4, d: 4, yaw: Float.pi / 4, height: 10)
+        let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
+        run(p, 3.5, move: SIMD2(0, 1), colliders: [wall])
+        XCTAssertFalse(wall.contains(x: p.state.position.x, z: p.state.position.z, margin: p.radius - 0.02))
+        XCTAssertLessThan(p.state.position.x, -0.5)
     }
 
     func testHarborWaterBlocksWalking() {
-        // (-1360, 3600) is on the avenue just east of the bay; west of x = -1372 is water.
-        let p = PlayerController(position: Vec3(-1360, 0, 3600), yaw: -Float.pi / 2)
-        run(p, 5.0, move: SIMD2(0, 1))
-        XCTAssertGreaterThanOrEqual(p.state.position.x, -1372.001)
-        XCTAssertLessThan(p.state.position.x, -1371.0)
-        XCTAssertEqual(p.state.position.x, -1372, accuracy: 0.1)
+        // The bay starts at x = -150 (z 278...430). Walk west from the quay at x = -140.
+        let p = PlayerController(position: Vec3(-140, 0, 300), yaw: -Float.pi / 2)
+        run(p, 3.0, move: SIMD2(0, 1))
+        XCTAssertGreaterThanOrEqual(p.state.position.x, -150.001)
+        XCTAssertEqual(p.state.position.x, -150, accuracy: 0.05)
+        XCTAssertFalse(inHarborWater(p.state.position.x, p.state.position.z))
     }
 
     func testCameraStaysInFrontOfWalls() {
-        let wall = AABB(x: 0, z: -2.5, w: 10, d: 1, h: 10)
+        let wall = OBB(x: 0, z: -2.5, w: 10, d: 1, height: 10)
         let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
         p.state.pitch = 0
         let cam = p.camera(colliders: [wall])
@@ -107,6 +145,11 @@ final class PlayerControllerTests: XCTestCase {
         // Without the wall the camera sits at the full distance behind the player.
         let open = p.camera(colliders: [])
         XCTAssertEqual(distance(open.eye, open.target), p.cameraDistance, accuracy: 0.01)
+        // Aiming pulls the camera closer and narrows the field of view.
+        let aim = p.camera(colliders: [], aiming: true)
+        XCTAssertEqual(distance(aim.eye, aim.target), p.aimCameraDistance, accuracy: 0.01)
+        XCTAssertEqual(aim.fovYDegrees, p.aimFovYDegrees)
+        XCTAssertLessThan(aim.fovYDegrees, open.fovYDegrees)
     }
 
     func testModelMatrixMatchesPositionAndYaw() {
@@ -120,12 +163,12 @@ final class PlayerControllerTests: XCTestCase {
         XCTAssertEqual(fwd.z, 0, accuracy: 0.001)
     }
 
-    func testSpawnFromGeneratedCityIsWalkable() {
-        let city = CityGenerator.generate()
-        let p = PlayerController(position: city.spawn, yaw: GameConfig.spawn.heading)
-        run(p, 0.5, move: SIMD2(0, 1), colliders: city.colliders)
-        // Walking north from spawn (yaw = pi) moves to smaller z along 12th Street.
-        XCTAssertLessThan(p.state.position.z, city.spawn.z - 1.5)
-        XCTAssertEqual(p.state.position.x, city.spawn.x, accuracy: 0.2)
+    func testSpawnFromFixedCityIsWalkable() {
+        let city = FixedCity.build()
+        let p = PlayerController(position: city.spawn, yaw: FixedCityConfig.spawn.heading)
+        run(p, 1.5, move: SIMD2(0, 1), colliders: city.colliders)
+        // Walking north from spawn (yaw = pi) moves to smaller z along the Marisol Avenue sidewalk.
+        XCTAssertLessThan(p.state.position.z, city.spawn.z - 4.0)
+        XCTAssertEqual(p.state.position.x, city.spawn.x, accuracy: 0.25)
     }
 }

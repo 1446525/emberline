@@ -1,5 +1,6 @@
 // Texture loading: the 17 bundled PBR PNGs (Textures/ in the app bundle) plus the
-// generated facade tiles. Falls back to solid colours when a file is missing.
+// generated facade tiles (albedo + normal + emissive). Falls back to solid colours
+// when a file is missing.
 import Foundation
 import Metal
 import MetalKit
@@ -22,7 +23,7 @@ final class TextureLibrary {
     let device: MTLDevice
     private let loader: MTKTextureLoader
     private var pngCache: [String: MTLTexture] = [:]
-    private var facadeCache: [FacadeStyle: (albedo: MTLTexture, emissive: MTLTexture)] = [:]
+    private var facadeCache: [FacadeStyle: (albedo: MTLTexture, normal: MTLTexture?, emissive: MTLTexture)] = [:]
     let white: MTLTexture
     let black: MTLTexture
 
@@ -35,6 +36,10 @@ final class TextureLibrary {
         }
         self.white = white
         self.black = black
+        // Build all facade tiles up front so the first gameplay frame does not hitch.
+        for style in FacadeStyle.allCases {
+            _ = facade(style)
+        }
     }
 
     private static func solidTexture(device: MTLDevice, r: UInt8, g: UInt8, b: UInt8) -> MTLTexture? {
@@ -56,20 +61,20 @@ final class TextureLibrary {
         return tex
     }
 
-    /// Albedo + normal pair for a bundled surface texture ("asphalt", "brick", "concrete", ...).
+    /// Albedo + normal pair for a bundled surface texture ("asphalt", "concrete", ...).
     func surface(_ name: String) -> (albedo: MTLTexture, normal: MTLTexture?, hasAlbedo: Bool, hasNormal: Bool) {
         let albedo = pngTexture("\(name)_albedo", srgb: true)
         let normal = pngTexture("\(name)_normal", srgb: false)
         return (albedo ?? white, normal, albedo != nil, normal != nil)
     }
 
-    /// Albedo + emissive pair for a facade style. Generated on first use.
-    func facade(_ style: FacadeStyle) -> (albedo: MTLTexture, emissive: MTLTexture) {
+    /// Albedo + normal + emissive triple for a facade style. Generated on first use (all at init).
+    func facade(_ style: FacadeStyle) -> (albedo: MTLTexture, normal: MTLTexture?, emissive: MTLTexture) {
         if let pair = facadeCache[style] { return pair }
         if let pair = FacadeTextures.make(style: style, device: device, loader: loader) {
             facadeCache[style] = pair
             return pair
         }
-        return (white, black)
+        return (white, nil, black)
     }
 }

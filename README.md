@@ -4,6 +4,8 @@ An original, open-world crime game for iPhone (and any WebGL2 browser). You play
 
 EMBERLINE is an original IP: setting, districts, characters, story, vehicles, map and every texture, model and sound are original. Models, facades, signs and audio are generated in code; the PBR surface textures are generated procedurally and bundled as PNG files in `public/textures/`. It does not use any GTA assets, names or code.
 
+**Native iOS rebuild (in progress):** `ios-native/` is a Swift + Metal + SwiftUI version of the game for iOS 17+. Milestone 1 is an on-foot slice: the generated city of Port Caligo rendered with Metal, a third-person player with collision and jumping, touch controls, and a SwiftUI title screen / HUD. See [docs/NATIVE_IOS.md](docs/NATIVE_IOS.md) for status, architecture and what is still missing. The WebGL game and its `ios/` WKWebView shell are unchanged and keep working.
+
 ## Screenshots
 
 Screenshots are not stored in this repository. The automated QA drivers (`scripts/qa-play.mjs`, `scripts/qa-touch.mjs`, `scripts/qa-deep.mjs`) capture the running build into an output folder (title screen, city street, driving, the six interiors, NPC dialogue, world map, night rain, countryside, desert, wanted level, the 844×390 iPhone touch HUD, and the deep-QA shots `d01`–`d04`: police response, armory purchase, safehouse bed, game after reload + Continue). See [docs/QA_REPORT.md](docs/QA_REPORT.md) for the captured list and what each capture shows.
@@ -32,7 +34,8 @@ Screenshots are not stored in this repository. The automated QA drivers (`script
 
 - **Engine:** Three.js r0.180.0 (WebGL2), TypeScript, bundled by esbuild into one IIFE `app.js` (≈860 kB) + `app.css`.
 - **iOS app:** a small Swift UIKit + `WKWebView` shell (`ios/Emberline`), project generated with XcodeGen (`ios/project.yml`), loading the bundled `web/index.html` offline with `loadFileURL`.
-- **CI/CD:** GitHub Actions — `ci.yml` (typecheck, unit tests, web build on Linux), `ios.yml` (`macos-26` runner with Xcode 26.6: builds a real arm64 device app and packages an unsigned IPA; signed IPA and GitHub Release steps run only when Apple signing secrets are configured) and `ios-sim.yml` (`macos-26`: builds for the iOS Simulator, boots an iPhone simulator, installs and launches the app with `-EmberlineSmokeTest 1` and uploads screenshots, app log and a pass/fail summary from `ios/simulator-smoke.py`).
+- **Native iOS app (milestone 1):** Swift 5 + Metal + SwiftUI in `ios-native/` (XcodeGen `ios-native/project.yml`, bundle id `com.portcaligo.emberline.native`, iOS 17.0+, iPhone + iPad, landscape). Swift packages `EmberCore` (math, RNG, fixed stepper), `EmberWorld` (city generator), `EmberGame` (player + camera) and `EmberRender` (Metal renderer).
+- **CI/CD:** GitHub Actions — `ci.yml` (typecheck, unit tests, web build on Linux), `ios.yml` (`macos-26` runner with Xcode 26.6: builds a real arm64 device app and packages an unsigned IPA; signed IPA and GitHub Release steps run only when Apple signing secrets are configured), `ios-sim.yml` (`macos-26`: builds for the iOS Simulator, boots an iPhone simulator, installs and launches the app with `-EmberlineSmokeTest 1` and uploads screenshots, app log and a pass/fail summary from `ios/simulator-smoke.py`) and `ios-native.yml` (Swift core tests on Linux + native Simulator build and smoke launch on `macos-26`).
 
 ## Run it in a browser
 
@@ -84,14 +87,18 @@ src/
   game/                  game orchestrator, UI, input, audio, vehicles, traffic, pedestrians, police, missions, interiors, map, vehicle models
   styles.css             HUD, touch controls, panels, dialogs
   main.ts                boot + window.__EMBER__ debug/QA API
+ios-native/
+  project.yml            XcodeGen spec for the native Swift + Metal app
+  Emberline/             app target: SwiftUI views, MTKView host, Metal shaders, PBR textures, assets
+  Packages/              EmberCore, EmberWorld, EmberGame (Swift packages with tests), EmberRender (Metal)
 ios/
   project.yml            XcodeGen spec
   Emberline/             AppDelegate.swift, GameViewController.swift, Info.plist, Assets.xcassets, web/ (staged, git-ignored)
   simulator-smoke.py     boots an iPhone simulator, installs/launches the app and records smoke-test evidence
 scripts/                 build, dev/preview servers, unit test runner, QA drivers (qa-play, qa-touch, qa-deep), icon generator
 test/core.test.ts        Node unit tests
-docs/                    architecture, build, signing, QA report, checklist
-.github/workflows/       ci.yml, ios.yml, ios-sim.yml
+docs/                    architecture, build, signing, QA report, checklist, native iOS notes
+.github/workflows/       ci.yml, ios.yml, ios-sim.yml, ios-native.yml
 ```
 
 ## Status and honest limitations
@@ -100,6 +107,7 @@ See [docs/QA_REPORT.md](docs/QA_REPORT.md) and [docs/CHECKLIST.md](docs/CHECKLIS
 
 - The web build is typechecked, unit tested (11/11) and exercised end to end in headless Chromium with software WebGL: `qa-play` 19/19, `qa-touch` 6/6, `qa-deep` 22/22 with 0 runtime errors. The deep QA completes all nine missions, all 10 collectibles, combat (melee + pistol), health/armor/medkit/wasted, 4-star police depth (helicopter, roadblock, foot officers, busted), all 14 vehicle specs, shops/repair/bed save, random events and a save → reload → Continue round-trip.
 - The Swift shell was compiled by GitHub Actions `macos-26` runners (macOS 26.7.x, Xcode 26.6): `xcodegen generate`, `xcodebuild -sdk iphoneos` (unsigned arm64 device app + IPA, run 52613944267, local copy in `release/`) and `xcodebuild -sdk iphonesimulator` (runs 52613904646, 52621453479, 52633262617) all succeeded. The Simulator launch smoke test (`ios-sim.yml` + `ios/simulator-smoke.py`) is in place, but its Simulator boot step hung on GitHub-hosted runners in three runs (52613904646, 52621453479, 52633262617 — cancelled after 18–45 min; a fourth run, 52630724922, was cancelled while queued). **The app has therefore not yet been observed running in the iOS Simulator or on a physical iPhone.** To get that evidence, run `cd ios && python3 simulator-smoke.py` on a Mac after the simulator build, or dispatch **Actions → iOS Simulator Smoke**.
+- **Native iOS rebuild (milestone 1, `ios-native/`):** CI run [52674200176](https://github.com/1446525/emberline/actions/runs/52674200176) (commit `9c088d5`) passed: Swift core tests 8/8 + 5/5 + 10/10 on Linux, Simulator build on Xcode 26.6, and a Simulator smoke launch on an iPhone 17 simulator (the app launched, stayed alive and the screenshot shows the title screen over the Metal-rendered city, see [docs/images/native-title-screen.png](docs/images/native-title-screen.png)). The smoke run checked the title screen only: touch controls, gameplay input and pause were not exercised in the Simulator, no device build was made, and frame rate was not measured. Details and gaps: [docs/NATIVE_IOS.md](docs/NATIVE_IOS.md).
 - No Apple signing credentials were available, so **no signed IPA exists yet**; the unsigned IPA only installs after you re-sign it (or build with your team in Xcode after adding secrets).
 - The deep QA is scripted, not a human playthrough: missions are completed with debug teleports and direct vehicle placement, so a full manual playthrough is still recommended. Traffic AI over long periods, pedestrian fleeing, carjacking, fall damage, vehicle explosions, police search-timer decay, SMG/shotgun combat, and the Sable Bridge/tunnel drive are implemented but not asserted. There is no drowning mechanic (swimming only drains stamina). Frame rate on a real iPhone has not been measured.
 - Art is stylized low-poly, not photoreal and not close to GTA V: GTA V is a AAA game with hand-made assets, a native renderer and a large art budget, while EMBERLINE uses primitives, blocky rigs and generated textures. The graphics pass added bundled PBR surface textures (albedo, normal and roughness PNGs in `public/textures/`, generated by `scripts/gen-textures.mjs`), 1024² facade textures with normal maps and night emissive windows, clear-coat car paint, and bloom post-processing on High/Ultra. All art is original; no third-party or GTA assets are used.

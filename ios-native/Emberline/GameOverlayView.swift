@@ -1,20 +1,29 @@
 import SwiftUI
+import EmberGame
 
-/// Root overlay: title screen, in-game HUD, touch controls and the pause panel.
+/// Root overlay: title screen with the PS5 control legend, in-game HUD + touch controls,
+/// pause panel and the settings panel (sensitivity sliders, invert-Y, vibration).
 struct GameOverlayView: View {
     @ObservedObject var hud: HudModel
     let engine: GameEngine
+    @State private var showSettingsFromTitle = false
 
     var body: some View {
         ZStack {
             if hud.started {
                 TouchControlsView(input: engine.input)
+                    .allowsHitTesting(!hud.paused)
                 hudChrome
             } else {
-                TitleView(engine: engine)
+                TitleView(engine: engine, showSettings: $showSettingsFromTitle)
             }
             if hud.paused {
                 PauseView(engine: engine)
+            }
+            if !hud.started && showSettingsFromTitle {
+                SettingsSheet(hud: hud) {
+                    showSettingsFromTitle = false
+                }
             }
             if let message = hud.errorMessage {
                 VStack(spacing: 10) {
@@ -35,129 +44,441 @@ struct GameOverlayView: View {
     }
 
     private var hudChrome: some View {
-        VStack {
-            HStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(Color(red: 1.0, green: 0.54, blue: 0.16))
-                        .frame(width: 8, height: 8)
-                    Text(hud.location)
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(Color.black.opacity(0.42)))
-
-                Spacer()
-
-                Text("\(hud.fps) FPS")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .padding(.horizontal, 10)
+        let info = hud.info
+        return ZStack {
+            // Top bar: district, prompt, FPS and pause.
+            VStack(spacing: 6) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(Color(red: 1.0, green: 0.54, blue: 0.16))
+                            .frame(width: 8, height: 8)
+                        Text(info.district)
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.black.opacity(0.42)))
+                    .background(Capsule().fill(Color.black.opacity(0.45)))
 
-                Button {
-                    engine.togglePause()
-                } label: {
-                    Image(systemName: "pause.fill")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color.black.opacity(0.42)))
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 1.5))
+                    Spacer()
+
+                    Text("\(hud.fps) FPS")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color.black.opacity(0.45)))
+
+                    Button {
+                        engine.togglePause()
+                    } label: {
+                        Image(systemName: "pause.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.black.opacity(0.45)))
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+                Spacer()
             }
             .padding(.horizontal, 54)
-            .padding(.top, 14)
-            Spacer()
+            .padding(.top, 12)
+
+            // Prompt above the bottom edge.
+            VStack {
+                Spacer()
+                if let prompt = info.prompt {
+                    Text(prompt)
+                        .font(.system(size: 15, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(Color.black.opacity(0.62)))
+                        .overlay(Capsule().strokeBorder(Color(red: 1.0, green: 0.54, blue: 0.16).opacity(0.85), lineWidth: 1.5))
+                        .padding(.bottom, 18)
+                }
+            }
+
+            // Bottom centre: vehicle or weapon readout.
+            VStack {
+                Spacer()
+                if info.onFoot {
+                    weaponPanel(info)
+                } else {
+                    vehiclePanel(info)
+                }
+            }
+            .padding(.bottom, 16)
+
+            // Hit marker: a short flash after a successful hit.
+            if engine.hitFlash > 0.05 {
+                Image(systemName: "xmark")
+                    .font(.system(size: 26, weight: .black))
+                    .foregroundStyle(.white.opacity(Double(min(1, engine.hitFlash))))
+                    .shadow(color: .black.opacity(0.6), radius: 2)
+            }
         }
+    }
+
+    private func weaponPanel(_ info: HudInfo) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(info.weaponName)
+                    .font(.system(size: 15, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                Text(info.weaponClass.uppercased())
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            Text(info.reloading ? "RELOADING" : "\(info.ammo) / \(info.magazine)")
+                .font(.system(size: 20, weight: .heavy, design: .monospaced))
+                .foregroundStyle(info.reloading ? Color(red: 1.0, green: 0.72, blue: 0.32) : .white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color.black.opacity(0.50)))
+            if info.aiming {
+                Text("AIM")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Color(red: 0.08, green: 0.06, blue: 0.05))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color(red: 1.0, green: 0.60, blue: 0.24)))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.34)))
+    }
+
+    private func vehiclePanel(_ info: HudInfo) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(info.vehicleName)
+                    .font(.system(size: 15, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                Text(info.vehicleClass.uppercased())
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("\(info.speedKmh)")
+                    .font(.system(size: 24, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(.white)
+                Text("KM/H")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            Text(info.gear)
+                .font(.system(size: 18, weight: .heavy, design: .rounded))
+                .foregroundStyle(Color(red: 0.08, green: 0.06, blue: 0.05))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(Color(red: 1.0, green: 0.60, blue: 0.24)))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.40)))
     }
 }
 
+// MARK: - Title
+
 private struct TitleView: View {
     let engine: GameEngine
+    @Binding var showSettings: Bool
 
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [Color.black.opacity(0.82), Color.black.opacity(0.25), Color.black.opacity(0.74)],
+                colors: [Color.black.opacity(0.86), Color.black.opacity(0.30), Color.black.opacity(0.82)],
                 startPoint: .top, endPoint: .bottom
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 12) {
-                Text("EMBERLINE")
-                    .font(.system(size: 62, weight: .black, design: .rounded))
-                    .kerning(10)
-                    .foregroundStyle(LinearGradient(
-                        colors: [Color(red: 1.0, green: 0.74, blue: 0.36), Color(red: 1.0, green: 0.40, blue: 0.10)],
-                        startPoint: .top, endPoint: .bottom
-                    ))
-                    .shadow(color: Color.black.opacity(0.6), radius: 12, y: 4)
-                Text("PORT CALIGO · NATIVE")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .kerning(5)
-                    .foregroundStyle(.white.opacity(0.86))
-                Text("Left side: move   ·   Right side: drag to look")
-                    .font(.system(size: 14, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .padding(.top, 6)
-                Button {
-                    engine.startGame()
-                } label: {
-                    Text("START")
-                        .font(.system(size: 20, weight: .heavy, design: .rounded))
-                        .kerning(2)
-                        .foregroundStyle(Color(red: 0.08, green: 0.06, blue: 0.05))
-                        .padding(.horizontal, 42)
-                        .padding(.vertical, 14)
-                        .background(Capsule().fill(LinearGradient(
-                            colors: [Color(red: 1.0, green: 0.68, blue: 0.30), Color(red: 0.95, green: 0.42, blue: 0.10)],
+            HStack(alignment: .center, spacing: 34) {
+                VStack(spacing: 10) {
+                    Text("EMBERLINE")
+                        .font(.system(size: 58, weight: .black, design: .rounded))
+                        .kerning(9)
+                        .foregroundStyle(LinearGradient(
+                            colors: [Color(red: 1.0, green: 0.74, blue: 0.36), Color(red: 1.0, green: 0.40, blue: 0.10)],
                             startPoint: .top, endPoint: .bottom
-                        )))
+                        ))
+                        .shadow(color: Color.black.opacity(0.6), radius: 12, y: 4)
+                    Text("PORT CALIGO · NATIVE · MILESTONE 2")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .kerning(4)
+                        .foregroundStyle(.white.opacity(0.86))
+                    Text("Rhea Calloway, on foot or behind the wheel")
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.76))
+
+                    HStack(spacing: 14) {
+                        Button {
+                            engine.startGame()
+                        } label: {
+                            Text("START")
+                                .font(.system(size: 20, weight: .heavy, design: .rounded))
+                                .kerning(2)
+                                .foregroundStyle(Color(red: 0.08, green: 0.06, blue: 0.05))
+                                .padding(.horizontal, 40)
+                                .padding(.vertical, 13)
+                                .background(Capsule().fill(LinearGradient(
+                                    colors: [Color(red: 1.0, green: 0.68, blue: 0.30), Color(red: 0.95, green: 0.42, blue: 0.10)],
+                                    startPoint: .top, endPoint: .bottom
+                                )))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            showSettings = true
+                        } label: {
+                            Text("SETTINGS")
+                                .font(.system(size: 16, weight: .heavy, design: .rounded))
+                                .kerning(1.5)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 26)
+                                .padding(.vertical, 12)
+                                .background(Capsule().fill(Color.white.opacity(0.14)))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.4), lineWidth: 1.5))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 6)
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
-                Text("Milestone 1 · Port Caligo on foot: city layout, Metal renderer, touch controls")
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .padding(.top, 4)
+
+                // PS5 control legend.
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("PS5 CONTROLS")
+                        .font(.system(size: 12, weight: .heavy, design: .rounded))
+                        .kerning(2)
+                        .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
+                        .padding(.bottom, 2)
+                    legend("On foot", [
+                        (key: "Left stick", text: "Move"),
+                        (key: "Right stick / drag", text: "Look"),
+                        (key: "✕", text: "Jump"),
+                        (key: "○", text: "Dodge roll"),
+                        (key: "△", text: "Enter nearest car"),
+                        (key: "□", text: "Reload"),
+                        (key: "L1 / L3", text: "Sprint"),
+                        (key: "L2 (hold) / R2", text: "Aim / fire"),
+                        (key: "R1, D-pad → ←", text: "Next / previous weapon"),
+                    ])
+                    legend("Driving", [
+                        (key: "R2 / L2", text: "Throttle / brake + reverse"),
+                        (key: "Left stick", text: "Steer"),
+                        (key: "R1", text: "Handbrake / siren (emergency)"),
+                        (key: "R3", text: "Recentre camera"),
+                        (key: "△", text: "Exit vehicle"),
+                        (key: "Options", text: "Pause"),
+                    ])
+                }
+                .padding(16)
+                .frame(width: 300, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.50)))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
             }
-            .padding(24)
+            .padding(.horizontal, 26)
+        }
+    }
+
+    private func legend(_ title: String, _ rows: [(key: String, text: String)]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .heavy, design: .rounded))
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.top, 2)
+            ForEach(rows, id: \.key) { row in
+                HStack(spacing: 8) {
+                    Text(row.key)
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(width: 112, alignment: .leading)
+                    Text(row.text)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.72))
+                }
+            }
         }
     }
 }
 
+// MARK: - Pause
+
 private struct PauseView: View {
     let engine: GameEngine
+    @State private var showSettings = false
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.62).ignoresSafeArea()
-            VStack(spacing: 16) {
-                Text("PAUSED")
-                    .font(.system(size: 34, weight: .black, design: .rounded))
-                    .kerning(6)
-                    .foregroundStyle(Color(red: 1.0, green: 0.60, blue: 0.24))
-                Button {
-                    engine.togglePause()
-                } label: {
-                    Text("RESUME")
-                        .font(.system(size: 18, weight: .heavy, design: .rounded))
+            Color.black.opacity(0.66).ignoresSafeArea()
+            HStack(spacing: 0) {
+                VStack(spacing: 14) {
+                    Text("PAUSED")
+                        .font(.system(size: 32, weight: .black, design: .rounded))
+                        .kerning(6)
+                        .foregroundStyle(Color(red: 1.0, green: 0.60, blue: 0.24))
+                    Button {
+                        engine.togglePause()
+                    } label: {
+                        Text("RESUME")
+                            .font(.system(size: 18, weight: .heavy, design: .rounded))
+                            .kerning(1)
+                            .foregroundStyle(Color(red: 0.08, green: 0.06, blue: 0.05))
+                            .padding(.horizontal, 36)
+                            .padding(.vertical, 12)
+                            .background(Capsule().fill(Color(red: 1.0, green: 0.56, blue: 0.18)))
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        showSettings.toggle()
+                    } label: {
+                        Text(showSettings ? "HIDE SETTINGS" : "CONTROLS & SENSITIVITY")
+                            .font(.system(size: 13, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 9)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 1.2))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(width: 300)
+                if showSettings {
+                    SettingsPanel(hud: engine.hud)
+                        .frame(width: 380)
+                }
+            }
+            .padding(26)
+            .background(RoundedRectangle(cornerRadius: 22).fill(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.94)))
+            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+        }
+    }
+}
+
+private struct SettingsSheet: View {
+    @ObservedObject var hud: HudModel
+    let onClose: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.66).ignoresSafeArea()
+            VStack(spacing: 12) {
+                SettingsPanel(hud: hud)
+                Button(action: onClose) {
+                    Text("DONE")
+                        .font(.system(size: 16, weight: .heavy, design: .rounded))
                         .kerning(1)
                         .foregroundStyle(Color(red: 0.08, green: 0.06, blue: 0.05))
                         .padding(.horizontal, 36)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 10)
                         .background(Capsule().fill(Color(red: 1.0, green: 0.56, blue: 0.18)))
                 }
                 .buttonStyle(.plain)
             }
-            .padding(30)
-            .background(RoundedRectangle(cornerRadius: 22).fill(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.92)))
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+            .padding(22)
+            .background(RoundedRectangle(cornerRadius: 22).fill(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.95)))
+            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+        }
+    }
+}
+
+/// Sensitivity sliders and toggles, bound directly to the persisted settings.
+private struct SettingsPanel: View {
+    @ObservedObject var hud: HudModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("CONTROLS & SENSITIVITY")
+                .font(.system(size: 13, weight: .heavy, design: .rounded))
+                .kerning(2)
+                .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
+
+            slider("Look sensitivity (camera / touch pad)", value: Binding(
+                get: { Double(hud.settings.lookSensitivity) },
+                set: { hud.settings.lookSensitivity = Float($0) }
+            ), range: 0.3...3.0, format: "%.2f")
+
+            slider("Aim sensitivity (while holding L2)", value: Binding(
+                get: { Double(hud.settings.aimSensitivity) },
+                set: { hud.settings.aimSensitivity = Float($0) }
+            ), range: 0.2...2.0, format: "%.2f")
+
+            slider("Steering sensitivity (vehicles)", value: Binding(
+                get: { Double(hud.settings.steerSensitivity) },
+                set: { hud.settings.steerSensitivity = Float($0) }
+            ), range: 0.4...2.0, format: "%.2f")
+
+            slider("Stick look speed (right stick)", value: Binding(
+                get: { Double(hud.settings.stickLookSpeed) },
+                set: { hud.settings.stickLookSpeed = Float($0) }
+            ), range: 0.8...6.0, format: "%.1f")
+
+            Toggle(isOn: Binding(
+                get: { hud.settings.invertY },
+                set: { hud.settings.invertY = $0 }
+            )) {
+                Text("Invert vertical look")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
+
+            Toggle(isOn: Binding(
+                get: { hud.settings.autoRecenterCamera },
+                set: { hud.settings.autoRecenterCamera = $0 }
+            )) {
+                Text("Auto-recentre driving camera")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
+
+            Toggle(isOn: Binding(
+                get: { hud.settings.vibration },
+                set: { hud.settings.vibration = $0 }
+            )) {
+                Text("Vibration / haptics")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
+
+            Button {
+                hud.resetSettings()
+            } label: {
+                Text("RESET TO DEFAULTS")
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .kerning(1)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
+        }
+        .padding(18)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.45)))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+    }
+
+    private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.88))
+                Spacer()
+                Text(String(format: format, value.wrappedValue))
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
+            }
+            Slider(value: value, in: range)
+                .tint(Color(red: 1.0, green: 0.54, blue: 0.16))
         }
     }
 }

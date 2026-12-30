@@ -19,10 +19,11 @@ final class GameViewController: UIViewController {
 
         let canvas = MetalCanvasView(frame: view.bounds, device: device)
         canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // The renderer draws into its own HDR MSAA targets; the drawable only receives
+        // the final composite, so the view needs a single sample and no depth buffer.
         canvas.colorPixelFormat = .bgra8Unorm_srgb
-        canvas.depthStencilPixelFormat = .depth32Float
-        canvas.sampleCount = 4
-        canvas.clearDepth = 1.0
+        canvas.depthStencilPixelFormat = .invalid
+        canvas.sampleCount = 1
         canvas.preferredFramesPerSecond = 120
         canvas.isPaused = false
         canvas.enableSetNeedsDisplay = false
@@ -30,7 +31,7 @@ final class GameViewController: UIViewController {
         canvas.framebufferOnly = true
         canvas.clearColor = MTLClearColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1.0)
 
-        let engine = GameEngine(device: device, colorPixelFormat: canvas.colorPixelFormat, sampleCount: canvas.sampleCount)
+        let engine = GameEngine(device: device, colorPixelFormat: canvas.colorPixelFormat, sampleCount: 4)
         canvas.onDraw = { [weak engine] view in
             engine?.draw(view: view)
         }

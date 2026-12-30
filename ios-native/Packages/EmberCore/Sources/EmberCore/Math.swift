@@ -79,6 +79,27 @@ public struct Mat4: Equatable {
         return Mat4(Vec4(c, 0, -s, 0), Vec4(0, 1, 0, 0), Vec4(s, 0, c, 0), Vec4(0, 0, 0, 1))
     }
 
+    /// Rotation about the X axis. Maps +Y to (0, cos a, sin a) and +Z to (0, -sin a, cos a).
+    public static func rotationX(_ a: Float) -> Mat4 {
+        let c = fcos(a), s = fsin(a)
+        return Mat4(Vec4(1, 0, 0, 0), Vec4(0, c, s, 0), Vec4(0, -s, c, 0), Vec4(0, 0, 0, 1))
+    }
+
+    /// Rotation about the Z axis. Maps +X to (cos a, sin a, 0).
+    public static func rotationZ(_ a: Float) -> Mat4 {
+        let c = fcos(a), s = fsin(a)
+        return Mat4(Vec4(c, s, 0, 0), Vec4(-s, c, 0, 0), Vec4(0, 0, 1, 0), Vec4(0, 0, 0, 1))
+    }
+
+    public static func scale(_ s: Vec3) -> Mat4 {
+        Mat4(Vec4(s.x, 0, 0, 0), Vec4(0, s.y, 0, 0), Vec4(0, 0, s.z, 0), Vec4(0, 0, 0, 1))
+    }
+
+    /// Translation * rotationY * rotationX * rotationZ helper for model parts.
+    public static func transform(_ t: Vec3, yaw: Float = 0, pitch: Float = 0, roll: Float = 0) -> Mat4 {
+        translation(t) * rotationY(yaw) * rotationX(pitch) * rotationZ(roll)
+    }
+
     public static func * (lhs: Mat4, rhs: Mat4) -> Mat4 {
         Mat4(lhs * rhs.c0, lhs * rhs.c1, lhs * rhs.c2, lhs * rhs.c3)
     }
