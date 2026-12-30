@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-12-30 — native iOS rebuild, milestone 2 (fixed city, 36 vehicles, 16 body models, 6 weapons, PS5 controls)
+
+### Added
+
+- **Fixed, hand-authored city replaces the procedural grid (`EmberWorld`).** `FixedCityData.swift` is a literal table generated once by a design script: 16 hand-authored roads as polylines (Caligo Loop ring road with a curved seafront, Caligo Roundabout at (0, −10), Grand Avenue, Marisol Avenue, diagonal Ember Avenue, 7 cross streets, 5 horizontal streets), **190 individual buildings** (footprint, yaw, height, floors, facade style, roof kind, setbacks, landmark name, district), **201 props** (lamps, trees, benches, hydrants, containers, fountain), **51 parking slots** and **14 pedestrian walk loops**. Nothing is generated procedurally at runtime. City bounds x ∈ [−470, 470], z ∈ [−310, 340]; bay water x ∈ [−470, −150], z ∈ [278, 430].
+- **Streets and buildings rendered (`EmberRender`):** road ribbons with lane markings (dashed lanes, yellow double centre, edge lines), zebra crossings, raised kerbs and 4 m pavements, the roundabout island with lawn and fountain, a quay wall; buildings with setbacks, cornices, floor bands, shopfront glass and awnings, tinted emissive signs, doors, parapets, hip / metal / flat roofs, rooftop units, water tanks and antennas. 1024² facade albedo + emissive tiles and 512² normal maps per facade style.
+- **36 drivable vehicles across 19 kinds** (`EmberGame` `VehicleCatalog`, `EmberRender` `VehicleMeshes`): sedan, hatchback, estate, coupe, sports car, roadster, muscle car, supercar, SUVs, crossovers, pickups, van, box van, box truck, flatbed, cement mixer, limo, bus, taxi, police car / SUV / van, ambulance, fire engine and four motorcycles. Each spec has its own length, width, height, mass, top speed, acceleration, braking, grip, steering rate, wheelbase, wheel radius, horsepower, paint list and emergency flag; each has its own body mesh. Physics: throttle / brake / reverse, speed-sensitive steering, lateral slip with grip, handbrake drift, surface grip, circle-vs-OBB collision, vehicle-vs-vehicle push, impact damage.
+- **Player and 16 character body models:** Rhea Calloway is body model 0; the other 15 are named characters and NPC types with their own height, shoulders, chest, waist, hips, leg fraction, arm length, bulk, colours, hair style, glasses, jacket, vest and backpack. Articulated rig (torso, head, arms, hands, thighs, shins, shoes) with walk, aim, recoil, driving and knocked-down poses. **56 pedestrians** walk the 14 loops with varied bodies and clothes.
+- **6 weapons with models and stats:** Caligo P9, Harbor .44, Vesper VP9, Marisol M12 (pump shotgun, 8 pellets), Foundry AR, Precinct Carbine — hip / aim spread, fire rate, magazine, reload, recoil, range, hit-scan with wall blocking, muzzle flash, hit marker.
+- **HDR Metal renderer:** offscreen `rgba16Float` MSAA 4× scene → resolve → bloom (bright pass, separable blur, composite) → `bgra8Unorm_srgb` drawable with ACES tonemap and vignette; GGX PBR with normal mapping, hemisphere ambient, fake environment specular, rim light; 2048² shadow map with 3×3 PCF and texel snapping for the world, vehicles and characters; sky with gradient, sun glow, fbm clouds and stars; per-spec vehicle meshes, per-(body, part, layer) character meshes and per-weapon meshes cached on demand.
+- **PS5 control scheme (touch overlay + real controller):** on foot: left stick move, right stick / drag look, ✕ jump, ○ dodge, □ reload, △ enter car, L1 / L3 sprint, L2 aim, R2 fire, R1 / D-pad next and previous weapon; driving: R2 throttle, L2 brake / reverse, left stick steer, R1 handbrake, L1 siren, △ exit, R3 recentre; Options pauses. `ControllerInput` maps any `GCExtendedGamepad` (DualSense, DualShock, Xbox) to the same buttons.
+- **Sensitivity settings** (persisted in `UserDefaults`): look 0.3–3.0, aim 0.2–2.0, steer 0.4–2.0, stick look speed 0.8–6.0, invert-Y, auto-recentre, vibration; reachable from the title screen and the pause menu.
+- **Launch timing logs** (`EMBERLINE native: init city … renderer …`, `first draw call …`) and debug `-O` for the packages; CI smoke step now saves `smoke-early.png` (12 s), `smoke-title.png` (30 s) and `smoke.log`.
+- Version `0.4.0` (`ios-native/project.yml`); `docs/NATIVE_IOS.md` updated; `docs/images/native-gameplay.png` added.
+
+### Verified
+
+- Local `swift test` (Swift 6.0.3, Linux): `EmberCore` 8/8, `EmberWorld` 9/9, `EmberGame` 25/25.
+- CI run [52754434409](https://github.com/1446525/emberline/actions/runs/52754434409) (commit `7030bcd`; app code `cff2e05`): both jobs passed.
+  - `core` (ubuntu-latest): `EmberCore`, `EmberWorld` and `EmberGame` test suites passed.
+  - `simulator` (macos-15): `xcodegen generate` OK, `xcodebuild ... build` → `** BUILD SUCCEEDED **`; smoke step booted an iPhone 17 simulator, installed and launched `com.portcaligo.emberline.native` with `-autostart`; artifact `ios-native-build-log` (7,166,662 bytes) holds `build-sim.log`, `smoke-early.png` (3,572,109 bytes), `smoke-title.png` (3,573,001 bytes) and `smoke.log`.
+  - `smoke.log`: `viewDidLoad` → `init city 0.00s renderer 1.31s` → `overlay attached` → `first draw call size=2622x1206` → status lines every 5 s: `started=yes pos=(12.6, 0.0, 84.0) fps=60 buildings=190 vehicles=51 peds=56 mode=foot weapon=Caligo P9 ammo=15/15 district=Downtown Caligo` (fps 58–60). No renderer error, crash or assertion in the log.
+  - Both screenshots show live gameplay: Rhea from behind on a Downtown avenue, 56 pedestrians walking, parked car, high-rise towers with lit windows, shop row with awnings, street lamps, trees, cloudy sky, HUD (district, FPS, weapon panel, car prompt) and the PS5 touch overlay.
+- Earlier run [52749385977](https://github.com/1446525/emberline/actions/runs/52749385977) (commit `1c02460`) also passed both jobs; its screenshot was still the dark launch screen after 25 s because the packages built unoptimised in Debug — fixed by building them with `-O` and by exposing the timing logs above.
+
+### Not verified / limits
+
+- Touch input, a real DualSense controller, the settings panel, driving, shooting and pause were not exercised in the Simulator; they are covered only by unit tests and code review.
+- No arm64 device build was made; frame rate was measured only in the iOS Simulator (58–60 FPS on the iPhone 17 simulator), not on a real iPhone.
+- Still missing: AI traffic, drive-by shooting, police, missions, interiors, audio, saves, swimming / boats, weather, day / night cycle, ragdoll, visual wheel spin / steer, motorcycle riders, blood or damage models. The look is stylised low-poly, not photoreal.
+
 ## 2026-12-30 — native iOS rebuild, milestone 1 (Swift + Metal + SwiftUI)
 
 ### Added

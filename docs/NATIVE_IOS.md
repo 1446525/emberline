@@ -4,9 +4,13 @@
 
 This is **milestone 2**: a fixed, hand-built Port Caligo with a realistic road layout (ring road, roundabout, avenues, side streets), 190 individual buildings, 36 drivable vehicles with their own physics specs, 56 pedestrians using 16 different body models (Rhea, the player, is one of them), six weapons, an HDR Metal renderer (MSAA, GGX, bloom, clouds) and the PS5 (DualSense) control scheme with sensitivity settings. It is not yet the full game (see [Not in milestone 2](#not-in-milestone-2)).
 
-![Native title screen in the iOS Simulator](images/native-title-screen.png)
+![Native gameplay in the iOS Simulator](images/native-gameplay.png)
 
-*Title screen in the iOS Simulator (iPhone 17): SwiftUI overlay over the Metal-rendered city. Captured by CI run 52674200176 (`smoke-title.png`, rotated to landscape).*
+*Gameplay in the iOS Simulator (iPhone 17, 3× 2622×1206): Rhea on foot in Downtown Caligo with the HUD and the PS5 touch overlay. The app was launched with `-autostart` by CI run [52754434409](https://github.com/1446525/emberline/actions/runs/52754434409) (`smoke-title.png`, rotated to landscape).*
+
+![Milestone 1 title screen in the iOS Simulator](images/native-title-screen.png)
+
+*Milestone 1 title screen (run [52674200176](https://github.com/1446525/emberline/actions/runs/52674200176)).*
 
 ## Layout
 
@@ -91,14 +95,18 @@ cd ios-native/Packages/EmberGame  && swift test
 `.github/workflows/ios-native.yml` runs on pushes touching `ios-native/**` and on manual dispatch:
 
 - **core** (ubuntu-latest): `swift test` in `EmberCore` (8 tests), `EmberWorld` (9 tests) and `EmberGame` (25 tests).
-- **simulator** (macos-26, Xcode 26.6): installs XcodeGen, runs `xcodegen generate`, builds the app for `generic/platform=iOS Simulator`, then boots an iPhone simulator, installs and launches the app with `-autostart` (starts gameplay directly), saves a screenshot and uploads `ios-native-build-log` (build log + screenshot). The app logs a status line every 5 s (`EMBERLINE native: ...`).
+- **simulator** (macos-15): installs XcodeGen, runs `xcodegen generate`, builds the app for `generic/platform=iOS Simulator`, then boots an iPhone simulator, installs and launches the app with `-autostart` (starts gameplay directly). It takes `smoke-early.png` after 12 s and `smoke-title.png` after 30 s, saves the app log as `smoke.log` and uploads all of them with `build-sim.log` as `ios-native-build-log`. The app logs a status line every 5 s (`EMBERLINE native: ...`).
+- The three logic packages (and the app) are compiled with `-O` even in Debug, so a Simulator launch is fast. macOS runners often queue for 10–15 minutes and GitHub cancels queued jobs after 15 minutes; if the simulator job is cancelled while queued, re-run the failed jobs or dispatch the workflow again.
 
 ## Verification status
 
-- **CI run [52674200176](https://github.com/1446525/emberline/actions/runs/52674200176)** on commit `9c088d5` (push to main): both jobs passed.
-  - `core` (ubuntu-26.04, Swift 6.4.3): `EmberCore` 8/8, `EmberWorld` 5/5, `EmberGame` 10/10 tests passed. Earlier run [52672093799](https://github.com/1446525/emberline/actions/runs/52672093799) on `e9de7e7` gave the same results.
-  - `simulator` (macos-26, XcodeGen 2.49.1, Xcode 26.6, iPhoneSimulator 26.5 SDK): `xcodegen generate` and `xcodebuild ... build` finished with `** BUILD SUCCEEDED **`; the smoke step booted the iPhone 17 simulator (1 min 33 s), installed and launched the app (`com.portcaligo.emberline.native: 14452`), the process was still running 20 s later, and the screenshot was uploaded as artifact `ios-native-build-log` (build log + `smoke-title.png`, 4,105,630 bytes).
-  - The screenshot ([docs/images/native-title-screen.png](images/native-title-screen.png)) shows the SwiftUI title screen over the 3D city: a stucco facade with windows, sidewalk slabs, asphalt street, distant blocks and the sky gradient. The raw `simctl` screenshot is a portrait buffer (1206×2622) with the landscape app drawn rotated; the docs copy is rotated to 2622×1206.
-- **Not verified:** touch input (joystick, drag-to-look, RUN / JUMP), the START → gameplay → pause flow, player movement in the Simulator, an arm64 device build, and frame rate. Movement, collision, jumping and the camera are covered only by the `EmberGame` unit tests.
+- **Local (Swift 6.0.3, Linux):** `swift test` passes in `EmberCore` (8 tests), `EmberWorld` (9 tests) and `EmberGame` (25 tests).
+- **CI run [52754434409](https://github.com/1446525/emberline/actions/runs/52754434409)** (commit `7030bcd`; code `cff2e05`): both jobs passed.
+  - `core` (ubuntu-latest): the three test suites passed.
+  - `simulator` (macos-15, XcodeGen, iOS Simulator): `xcodegen generate` and `xcodebuild ... build` → `** BUILD SUCCEEDED **`; the smoke step booted an iPhone 17 simulator, installed and launched the app with `-autostart` and uploaded artifact `ios-native-build-log`.
+  - `smoke.log` shows: `viewDidLoad`, `init city 0.00s renderer 1.31s`, `overlay attached`, `first draw call size=2622x1206`, and then the status line every 5 s: `started=yes pos=(12.6, 0.0, 84.0) fps=60 buildings=190 vehicles=51 peds=56 mode=foot weapon=Caligo P9 ammo=15/15 district=Downtown Caligo` (58–60 FPS in the Simulator). No renderer error or crash appears in the log.
+  - `smoke-early.png` (12 s) and `smoke-title.png` (30 s) both show the game in gameplay: Rhea (seen from behind) on the pavement of a wide avenue in Downtown Caligo, other pedestrians walking, a parked car on the left, high-rise towers with lit windows, a shop row with awnings, street lamps, trees, sky with clouds, the HUD (district, FPS, weapon panel, "△ Drive the Kestrel Cross" prompt) and the PS5 touch overlay. See [docs/images/native-gameplay.png](images/native-gameplay.png).
+- **Not verified:** touch input (stick, drag-to-look, buttons), a real PS5 / DualSense controller, the settings panel, driving, shooting, pause, an arm64 device build and frame rate on a real iPhone. Those paths are covered only by the `EmberGame` unit tests and by reading the code.
+- **Known visual limits seen in the screenshot:** the graphics are a stylised low-poly look (flat box buildings with generated facade textures, simple articulated characters), not photoreal; characters seen from behind are dark because Rhea's jacket and trousers are charcoal and slate; vehicle wheels do not turn.
 
-See also the top entry of [CHANGELOG.md](../CHANGELOG.md).
+See also the top entries of [CHANGELOG.md](../CHANGELOG.md).
