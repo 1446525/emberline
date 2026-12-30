@@ -28,6 +28,7 @@ final class GameEngine {
     private var hudTimer: CFTimeInterval = 0
     private var pendingPressed: Set<PadButton> = []
     private var impactFlash: Float = 0
+    private var logTimer: CFTimeInterval = 0
 
     init(device: MTLDevice, colorPixelFormat: MTLPixelFormat, sampleCount: Int) {
         let model = FixedCity.build()
@@ -99,6 +100,13 @@ final class GameEngine {
             hud.fps = Int((Double(fpsFrames) / fpsElapsed).rounded())
             fpsFrames = 0
             fpsElapsed = 0
+        }
+
+        // Periodic status line for the device log and the Simulator smoke test.
+        logTimer += dt
+        if logTimer >= 5 {
+            logTimer = 0
+            NSLog("%@", debugSummary)
         }
 
         // Controller -> shared input store; settings -> session.
