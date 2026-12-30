@@ -26,6 +26,8 @@ public struct HudInfo: Equatable {
     public var aiming: Bool = false
     public var prompt: String? = nil
     public var health: Float = 100
+
+    public init() {}
 }
 
 public struct VehicleSnapshot {
