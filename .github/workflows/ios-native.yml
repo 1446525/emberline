@@ -78,13 +78,13 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
-          xcrun simctl launch "$UDID" com.portcaligo.emberline.native
-          sleep 20
+          xcrun simctl launch "$UDID" com.portcaligo.emberline.native -autostart
+          sleep 25
           xcrun simctl io "$UDID" screenshot smoke-title.png
           echo "--- app process ---"
           xcrun simctl spawn "$UDID" launchctl list | grep -i emberline || echo "app process not listed"
           echo "--- app log highlights (last 60s) ---"
-          xcrun simctl spawn "$UDID" log show --last 60s --style compact --predicate 'process == "Emberline"' 2>/dev/null | grep -i -E "error|fail|fault|metal|texture|assert" | head -25 || true
+          xcrun simctl spawn "$UDID" log show --last 60s --style compact --predicate 'process == "Emberline"' 2>/dev/null | grep -i -E "EMBERLINE native|error|fail|fault|metal|texture|assert" | head -30 || true
 
       - name: Upload build log and screenshot
         if: always()
