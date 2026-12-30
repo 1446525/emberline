@@ -163,9 +163,12 @@ public final class GameSession {
             updateDriving(index: index, input: input, dt: dt)
         }
 
-        // Pedestrians.
+        // Cars left rolling (stepped out at speed) coast to a stop with the handbrake on.
+        coastFreeVehicles(dt: dt)
+
+        // Pedestrians: walk the loops, or fly and settle as ragdolls when knocked down.
         for i in peds.indices {
-            PedestrianSim.step(&peds[i], dt: dt, loops: city.walkLoops)
+            PedestrianSim.step(&peds[i], dt: dt, loops: city.walkLoops, colliders: city.colliders)
         }
         // Moving cars knock pedestrians down.
         checkVehiclePedHits()
@@ -282,8 +285,9 @@ public final class GameSession {
                 peds[bestPed].health -= dmg
                 hitSomeone = true
                 if peds[bestPed].health <= 0 {
-                    peds[bestPed].down = true
-                    peds[bestPed].downTimer = 9
+                    // Bullet knockdown: the body falls back along the shot with a small lift and tumble.
+                    PedestrianSim.knockDown(&peds[bestPed], vx: dir.x * 3.2, vy: 2.2, vz: dir.z * 3.2,
+                                            spinPitch: rng.range(-5, 5), spinRoll: rng.range(-4, 4))
                 }
             } else if bestVehicle >= 0 {
                 // The pellet stopped on a car body: damage the car (shotgun pellets do less each).
@@ -327,20 +331,30 @@ public final class GameSession {
                 let lx = dx * rx + dz * rz
                 let lz = dx * fx + dz * fz
                 guard abs(lx) < hw, abs(lz) < hl else { continue }
-                // Push the pedestrian out through the nearest edge of the footprint.
+                // Push the pedestrian out through the nearest edge of the footprint: nx / nz is the
+                // shove direction used for both the position and the launch velocity.
                 let penX = hw - abs(lx), penZ = hl - abs(lz)
+                var nx: Float, nz: Float
                 if penX < penZ {
                     let side: Float = lx >= 0 ? 1 : -1
-                    peds[pi].x += rx * side * (penX + 0.25)
-                    peds[pi].z += rz * side * (penX + 0.25)
+                    nx = rx * side; nz = rz * side
+                    peds[pi].x += nx * (penX + 0.25)
+                    peds[pi].z += nz * (penX + 0.25)
                 } else {
                     let side: Float = lz >= 0 ? 1 : -1
-                    peds[pi].x += fx * side * (penZ + 0.25)
-                    peds[pi].z += fz * side * (penZ + 0.25)
+                    nx = fx * side; nz = fz * side
+                    peds[pi].x += nx * (penZ + 0.25)
+                    peds[pi].z += nz * (penZ + 0.25)
                 }
-                peds[pi].down = true
-                peds[pi].downTimer = 9
-                peds[pi].health = 0
+                // Ragdoll launch: the body takes most of the car velocity plus a shove out of the
+                // body, lifts off the road and tumbles away from the car.
+                let shove = 1.4 + speed * 0.22
+                let lift = clamp(1.6 + speed * 0.2, 1.6, 5.5)
+                let sideSign: Float = lx >= 0 ? -1 : 1
+                let frontSign: Float = lz >= 0 ? -1 : 1
+                PedestrianSim.knockDown(&peds[pi], vx: v.vx * 0.9 + nx * shove, vy: lift, vz: v.vz * 0.9 + nz * shove,
+                                        spinPitch: frontSign * min(10, 3 + speed * 0.45),
+                                        spinRoll: sideSign * min(10, 2 + speed * 0.35))
                 hits += 1
             }
             guard hits > 0 else { continue }
@@ -399,6 +413,23 @@ public final class GameSession {
             drivePitch = 0.16
         }
         camera = chaseCamera(for: vehicles[index])
+    }
+
+    /// Cars without a driver that still move (left at speed) keep rolling with the handbrake on
+    /// until they stop, and can still knock pedestrians down on the way.
+    private func coastFreeVehicles(dt: Float) {
+        var anyMoving = false
+        for i in vehicles.indices where drivingIndex != i {
+            let v = vehicles[i]
+            guard abs(v.vx) > 0.02 || abs(v.vz) > 0.02 || abs(v.speed) > 0.02 else { continue }
+            var c = VehicleControls()
+            c.handbrake = true
+            VehiclePhysics.step(&vehicles[i], controls: c, dt: dt, city: city, colliders: city.colliders)
+            anyMoving = true
+        }
+        if anyMoving {
+            VehiclePhysics.resolveVehicleCollisions(&vehicles, playerIndex: nil)
+        }
     }
 
     private func chaseCamera(for v: VehicleEntity) -> CameraState {
@@ -529,8 +560,9 @@ public final class GameSession {
             var pose = RigPose()
             pose.phase = ped.phase
             pose.moveAmount = ped.down ? 0 : clamp(0.35 + (ped.speed - 0.9) * 0.5, 0.3, 0.8)
+            let root = Mat4.transform(Vec3(ped.x, ped.y, ped.z), yaw: ped.heading, pitch: ped.tumblePitch, roll: ped.tumbleRoll)
             pose.down = ped.down
-            let root = Mat4.translation(Vec3(ped.x, 0, ped.z)) * Mat4.rotationY(ped.heading)
+            pose.ragdoll = ped.down ? ped.flail : 0
             snap.characters.append(CharacterSnapshot(bodyIndex: ped.bodyIndex, root: root, parts: CharacterAnimator.parts(body: body, pose: pose)))
         }
         if isOnFoot {

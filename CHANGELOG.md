@@ -1,5 +1,45 @@
 # Changelog
 
+## 2026-12-30 — native physics pass (pedestrian ragdolls, vehicle suspension, coasting cars)
+
+### Added
+
+- **Pedestrian ragdolls (`Character.swift`, `GameSession.swift`):** a knocked-down pedestrian (hit by a moving car or shot to zero health) is now a rigid body instead of a static lying pose. `PedestrianSim.knockDown` launches it with velocity: a car hit passes on 90 % of the car velocity plus a shove out of the body, a lift of 1.6–5.5 m/s and a tumble of up to 10 rad/s away from the car; a bullet knockdown falls back along the shot (3.2 m/s, 2.2 m/s lift). `PedestrianSim.ragdollStep` runs gravity (22 m/s²), tumble in flight, one bounce at 30 % of the landing speed, sliding friction, and settles the body flat on the pavement. Buildings and props push the body back at 30 % of its speed; the bay blocks it at the quay edge. Limbs flail in flight (`RigPose.ragdoll`) and go slack at rest. The body gets up after 9 s with full health, as before.
+- **Vehicle suspension (`Vehicle.swift`):** cars now tilt on their springs from weight transfer. `VehicleEntity.pitch` lifts the nose under acceleration and dips it under braking; `VehicleEntity.roll` leans the body outward in a corner; hard wall hits rock the body. A spring-damper (k 120, c 15) settles the car back to level, and `modelMatrix` now includes pitch and roll, so the renderer draws the tilt without any renderer change.
+- **Coasting cars (`GameSession.coastFreeVehicles`):** when Rhea steps out of a moving car, the car keeps its speed and coasts with the handbrake on until it stops, with the same building, bay, car-vs-car and pedestrian rules. Before, the car froze with a non-zero speed, which would have kept knocking pedestrians down beside a stopped car.
+- **6 new `EmberGame` tests** (36 total): body tilt under throttle, brake, cornering and settling plus the model matrix; a ragdoll flies, bounces once, settles and gets up; a ragdoll bounces off a wall and stops at the quay edge; a car hit launches a pedestrian ragdoll into the air; a bullet knockdown starts a ragdoll; an exited moving car coasts to a stop.
+
+### Verified
+
+- Local `swift test` (Swift 6.0.3, Linux): `EmberCore` 8/8, `EmberWorld` 9/9, `EmberGame` 36/36.
+
+### Not verified / limits
+
+- The physics pass is covered only by the Linux unit tests. It was not viewed in the iOS Simulator or on an iPhone, and the app was not built for iOS after this change.
+- Ragdolls are rigid single bodies: no joint limits, no limb collision and no body-vs-body contact.
+- A car does not hit a pedestrian who is already down, and the player on foot has no ragdoll (there is no AI traffic and no player health).
+- Suspension tilt is visual only: it does not change grip or collision.
+
+## 2026-12-30 — native collision pass (player vs cars, cars vs pedestrians, car vs car, bullets vs cars)
+
+### Added
+
+- **Cars are solid for the player (`PlayerController`, `GameSession`):** the on-foot player is pushed out of the oriented footprint of every nearby car (circle vs box, three passes together with the building colliders) and slides along the bodywork, so Rhea can no longer walk through a parked car. The push is re-checked against the bay so a car at the quay cannot shove her into the water. Stepping out of a car also pushes her clear of other cars parked beside the door.
+- **Moving cars knock pedestrians down (`GameSession.checkVehiclePedHits`):** a car moving faster than 2.5 m/s knocks down any pedestrian inside its footprint (plus 0.35 m), shoves them out through the nearest edge and costs the car 3.5–16 % of its speed. Pedestrians get up after 9 s, the same rule as after a bullet knockdown. The hit sets off the impact flash and haptic.
+- **Car-vs-car collision now follows the car footprint (`VehiclePhysics.resolveVehicleCollisions`):** the old two-circle test (based on length only) pushed parked cars apart even when they did not touch and let cars merge sideways; it is replaced by the same row of body circles used against walls (three per car, one per motorcycle), mass-weighted separation, a bounce impulse along the contact normal, and damage plus impact flash on hard hits. Parked cars are nudged and stay at rest; only the driven car keeps velocity.
+- **Bullets stop at cars (`GameSession.fireShot`):** each pellet now ray-tests the nearby cars as oriented boxes (30 cm taller than the roof so a level shot still clips a low car). A car in front of a pedestrian blocks the shot and takes damage (90 % of weapon damage, 60 % for shotgun pellets); the nearest of wall, car and pedestrian wins.
+- **5 new `EmberGame` tests** (30 total): player blocked by and sliding along a car box; walking into a parked car in the session; driving into a pedestrian knocks them down and out of the footprint; car-vs-car side-by-side has no false push and a rear-end bounces; a bullet stops at a car and damages it. `testEnterDriveAndExitCar` now moves the car to the open road first, because the parked car 9.5 m ahead of the spawn slot is solid now.
+
+### Verified
+
+- Local `swift test` (Swift 6.0.3, Linux): `EmberCore` 8/8, `EmberWorld` 9/9, `EmberGame` 30/30.
+
+### Not verified / limits
+
+- The collision changes are covered only by the Linux unit tests. They were not viewed in the iOS Simulator or on an iPhone, and the app was not built for iOS after this change.
+- No AI traffic exists, so no moving car can hit the on-foot player; cars only block and slide. There is no player health or damage from cars.
+- Parked cars do not roll when pushed, and a car at 0 health still drives (with lower grip).
+
 ## 2026-12-30 — native iOS rebuild, milestone 2 (fixed city, 36 vehicles, 16 body models, 6 weapons, PS5 controls)
 
 ### Added

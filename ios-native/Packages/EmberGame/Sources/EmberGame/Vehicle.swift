@@ -45,6 +45,13 @@ public struct VehicleEntity: Equatable {
     public var sirenOn: Bool
     /// Last time the vehicle hit something hard (for HUD flash and effects).
     public var impact: Float
+    /// Body pitch from the suspension (radians): positive = nose down (braking), negative = nose up (throttle).
+    public var pitch: Float
+    /// Body roll from the suspension (radians): positive = left side up (left turn), negative = right side up.
+    public var roll: Float
+    /// Suspension spring rates (radians per second).
+    public var pitchVel: Float
+    public var rollVel: Float
 
     public var spec: VehicleSpec { VehicleCatalog.all[specIndex] }
     public var forwardX: Float { fsin(heading) }
@@ -71,10 +78,14 @@ public struct VehicleEntity: Equatable {
         self.handbrake = false
         self.sirenOn = false
         self.impact = 0
+        self.pitch = 0
+        self.roll = 0
+        self.pitchVel = 0
+        self.rollVel = 0
     }
 
     public var modelMatrix: Mat4 {
-        Mat4.translation(Vec3(x, y, z)) * Mat4.rotationY(heading)
+        Mat4.transform(Vec3(x, y, z), yaw: heading, pitch: pitch, roll: roll)
     }
 
     /// World-space point at the driver door (left-hand drive: driver sits on the left of the car).
@@ -104,6 +115,8 @@ public enum VehiclePhysics {
         var rx = v.rightX, rz = v.rightZ
         var vf = v.vx * fx + v.vz * fz
         var vl = v.vx * rx + v.vz * rz
+        // Forward speed at the start of the step, used for the weight transfer of the body.
+        let vfStart = vf
         let grip = city.surfaceGrip(v.x, v.z)
         let offroad = grip < 0.9
 
@@ -149,6 +162,18 @@ public enum VehiclePhysics {
         v.braking = c.brake > 0.05 || c.handbrake
         v.handbrake = c.handbrake
 
+        // Suspension: weight transfer tilts the body on its springs. Accelerating lifts the nose,
+        // braking dips it, and cornering leans the body outward. Semi-implicit spring-damper.
+        let longAccel = clamp((vf - vfStart) / max(dt, 0.0001), -14, 14)
+        let latAccel = clamp(vf * turn, -18, 18)
+        let targetPitch = clamp(-longAccel * 0.0045, -0.065, 0.065)
+        let targetRoll = clamp(latAccel * 0.0045, -0.085, 0.085)
+        let springK: Float = 120, springC: Float = 15
+        v.pitchVel += ((targetPitch - v.pitch) * springK - v.pitchVel * springC) * dt
+        v.pitch = clamp(v.pitch + v.pitchVel * dt, -0.12, 0.12)
+        v.rollVel += ((targetRoll - v.roll) * springK - v.rollVel * springC) * dt
+        v.roll = clamp(v.roll + v.rollVel * dt, -0.16, 0.16)
+
         // Position integration, clamped to the city limits.
         var nx = v.x + v.vx * dt
         var nz = v.z + v.vz * dt
@@ -191,6 +216,8 @@ public enum VehiclePhysics {
                 v.vx *= 0.88
                 v.vz *= 0.88
                 v.speed = v.vx * fsin(v.heading) + v.vz * fcos(v.heading)
+                // A hard hit rocks the body on its springs (nose dips).
+                v.pitchVel += min(1.0, impactSpeed * 0.07)
                 if impactSpeed > 2.5 {
                     v.impact = min(1, impactSpeed / 14)
                     v.health = max(0, v.health - impactSpeed * 0.9)

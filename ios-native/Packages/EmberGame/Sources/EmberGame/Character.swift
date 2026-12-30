@@ -161,6 +161,8 @@ public struct RigPose: Equatable {
     public var recoil: Float = 0
     /// Character knocked down / lying on the ground.
     public var down: Bool = false
+    /// Ragdoll flail while knocked down: 0 = lying still, 1 = flying and kicking.
+    public var ragdoll: Float = 0
     /// Sit/riding pose (on a motorcycle the legs are bent, arms forward).
     public var driving: Bool = false
     public var handbrake: Bool = false
@@ -189,7 +191,12 @@ public enum CharacterAnimator {
         if pose.driving {
             thighL = -1.05; thighR = -1.05; kneeL = 1.35; kneeR = 1.35
         } else if pose.down {
-            thighL = -0.15; thighR = 0.25; kneeL = 0.25; kneeR = 0.55
+            // Lying flat; a ragdoll in flight (ragdoll > 0) kicks and flails its legs.
+            let f = clamp(pose.ragdoll, 0, 1)
+            thighL = -0.15 - 0.30 * f + 0.75 * f * fsin(ph)
+            thighR = 0.25 - 0.20 * f + 0.75 * f * fsin(ph + 2.3)
+            kneeL = 0.25 + 0.45 * f + 0.45 * f * fsin(ph + 0.8)
+            kneeR = 0.55 + 0.25 * f + 0.45 * f * fsin(ph + 3.1)
         } else {
             let amp = 0.52 * swing + 0.08
             thighL = -fsin(ph) * amp
@@ -254,8 +261,13 @@ public enum CharacterAnimator {
             foreR = -0.55
             foreL = -0.75
         } else if pose.down {
-            armUpperL = -0.6; armUpperR = 0.5; foreL = -0.4; foreR = -0.2
-            armRollL = 0.5; armRollR = 0.6
+            let f = clamp(pose.ragdoll, 0, 1)
+            armUpperL = -0.6 - 0.35 * f + 0.80 * f * fsin(ph * 1.3 + 0.3)
+            armUpperR = 0.5 - 0.25 * f + 0.80 * f * fsin(ph * 1.1 + 1.9)
+            foreL = -0.4 - 0.30 * f + 0.30 * f * fsin(ph + 0.5)
+            foreR = -0.2 - 0.35 * f + 0.30 * f * fsin(ph + 2.7)
+            armRollL = 0.5 + 0.45 * f
+            armRollR = 0.6 + 0.45 * f
         } else {
             let amp = 0.42 * swing + 0.04
             armUpperL = fsin(ph) * amp
@@ -313,6 +325,21 @@ public struct Pedestrian: Equatable {
     public var down: Bool
     public var downTimer: Float
     public var health: Float
+    // Ragdoll state (used while `down` is true).
+    /// Height of the body above the pavement in metres (0 when standing or lying at rest).
+    public var y: Float
+    /// Velocity of the knocked-down body in metres per second.
+    public var vx: Float
+    public var vy: Float
+    public var vz: Float
+    /// Tumble of the body around the X axis (pitch) and Z axis (roll), radians.
+    public var tumblePitch: Float
+    public var tumbleRoll: Float
+    /// Tumble rates, radians per second.
+    public var spinPitch: Float
+    public var spinRoll: Float
+    /// 0 = lying still, 1 = flailing in flight.
+    public var flail: Float
 
     public init(bodyIndex: Int, loopIndex: Int, distance: Float, direction: Int, speed: Float, x: Float, z: Float, heading: Float) {
         self.bodyIndex = bodyIndex
@@ -327,6 +354,15 @@ public struct Pedestrian: Equatable {
         self.down = false
         self.downTimer = 0
         self.health = 100
+        self.y = 0
+        self.vx = 0
+        self.vy = 0
+        self.vz = 0
+        self.tumblePitch = 0
+        self.tumbleRoll = 0
+        self.spinPitch = 0
+        self.spinRoll = 0
+        self.flail = 0
     }
 }
 
@@ -364,14 +400,13 @@ public enum PedestrianSim {
         return (a.x, a.y, 0)
     }
 
-    /// One fixed-time step for a pedestrian.
-    public static func step(_ ped: inout Pedestrian, dt: Float, loops: [WalkLoop]) {
+    /// One fixed-time step for a pedestrian. A knocked-down pedestrian is a ragdoll: the body
+    /// flies, tumbles, bounces on the pavement, slides to rest and gets up when the timer runs out.
+    public static func step(_ ped: inout Pedestrian, dt: Float, loops: [WalkLoop], colliders: [OBB] = []) {
         if ped.down {
+            ragdollStep(&ped, dt: dt, colliders: colliders)
             ped.downTimer -= dt
-            if ped.downTimer <= 0 {
-                ped.down = false
-                ped.health = 100
-            }
+            if ped.downTimer <= 0 { getUp(&ped) }
             return
         }
         guard loops.indices.contains(ped.loopIndex) else { return }
@@ -393,5 +428,118 @@ public enum PedestrianSim {
         ped.z = p.z
         // Walk cycle: about 1.7 steps per second at 1.35 m/s.
         ped.phase += dt * (2.2 + ped.speed * 2.6)
+    }
+
+    // MARK: - Ragdoll physics
+
+    /// Gravity that pulls a knocked-down body to the ground (m/s²).
+    public static let ragdollGravity: Float = 22
+    /// Radius of the body on the ground (XZ), used against buildings.
+    public static let ragdollRadius: Float = 0.34
+
+    /// Knocks a pedestrian down and launches the body: `vx` / `vz` carry it along the ground,
+    /// `vy` lifts it off the pavement and `spinPitch` / `spinRoll` tumble it (radians per second).
+    /// The body lies on the ground for `downTime` seconds, then gets up at full health.
+    public static func knockDown(_ ped: inout Pedestrian, vx: Float, vy: Float, vz: Float, spinPitch: Float = 0, spinRoll: Float = 0, downTime: Float = 9) {
+        ped.down = true
+        ped.downTimer = downTime
+        ped.health = 0
+        ped.vx = vx
+        ped.vy = max(vy, 0)
+        ped.vz = vz
+        ped.spinPitch = clamp(spinPitch, -10, 10)
+        ped.spinRoll = clamp(spinRoll, -10, 10)
+        ped.flail = 1
+    }
+
+    /// Stands the pedestrian up again: the ragdoll state is cleared and health is back to 100.
+    public static func getUp(_ ped: inout Pedestrian) {
+        ped.down = false
+        ped.downTimer = 0
+        ped.health = 100
+        ped.y = 0
+        ped.vx = 0; ped.vy = 0; ped.vz = 0
+        ped.tumblePitch = 0; ped.tumbleRoll = 0
+        ped.spinPitch = 0; ped.spinRoll = 0
+        ped.flail = 0
+    }
+
+    /// One physics step of a knocked-down body: gravity, collision with buildings and the bay,
+    /// ground bounce, sliding friction and tumble.
+    public static func ragdollStep(_ ped: inout Pedestrian, dt: Float, colliders: [OBB]) {
+        let wasAirborne = ped.y > 0.001
+        ped.vy -= ragdollGravity * dt
+        var nx = ped.x + ped.vx * dt
+        var nz = ped.z + ped.vz * dt
+        // Buildings and props stop the body; it bounces back at 30 % of its speed.
+        if abs(ped.vx) + abs(ped.vz) > 0.05 {
+            for box in colliders where box.top > 0.25 {
+                let res = box.pushCircle(x: nx, z: nz, radius: ragdollRadius)
+                guard res.hit else { continue }
+                let dx = res.x - nx, dz = res.z - nz
+                let l = (dx * dx + dz * dz).squareRoot()
+                if l > 1e-4 {
+                    let nxn = dx / l, nzn = dz / l
+                    let vn = ped.vx * nxn + ped.vz * nzn
+                    if vn < 0 {
+                        ped.vx -= 1.3 * vn * nxn
+                        ped.vz -= 1.3 * vn * nzn
+                    }
+                }
+                nx = res.x
+                nz = res.z
+            }
+            // The bay is not walkable: a body never falls into the water.
+            if inHarborWater(nx, nz) {
+                if !inHarborWater(nx, ped.z) { nx = ped.x; ped.vx *= -0.25 }
+                if inHarborWater(nx, nz) { nz = ped.z; ped.vz *= -0.25 }
+                if inHarborWater(nx, nz) { nx = ped.x; nz = ped.z; ped.vx = 0; ped.vz = 0 }
+            }
+        }
+        ped.x = clamp(nx, FixedCityConfig.minX + 8, FixedCityConfig.maxX - 8)
+        ped.z = clamp(nz, FixedCityConfig.minZ + 8, FixedCityConfig.maxZ - 8)
+        ped.y += ped.vy * dt
+
+        // Tumble in flight; air drag slowly slows the spin.
+        ped.tumblePitch += ped.spinPitch * dt
+        ped.tumbleRoll += ped.spinRoll * dt
+        let airDrag = expf(-0.35 * dt)
+        ped.spinPitch *= airDrag
+        ped.spinRoll *= airDrag
+
+        if ped.y <= 0 {
+            ped.y = 0
+            let landing = -ped.vy
+            if wasAirborne && landing > 1.6 {
+                // The body skips on the pavement and loses most of its speed.
+                ped.vy = landing * 0.3
+                ped.vx *= 0.62; ped.vz *= 0.62
+                ped.spinPitch *= 0.55; ped.spinRoll *= 0.55
+            } else {
+                // Sliding on the pavement: friction stops the body and the tumble settles flat.
+                ped.vy = 0
+                let friction = expf(-5.5 * dt)
+                ped.vx *= friction; ped.vz *= friction
+                let spinDrag = expf(-6 * dt)
+                ped.spinPitch *= spinDrag; ped.spinRoll *= spinDrag
+                // Finish the rotation at the nearest whole turn: the root is upright again and the
+                // lying pose takes over.
+                let twoPi = Float.pi * 2
+                ped.tumblePitch -= twoPi * (ped.tumblePitch / twoPi).rounded()
+                ped.tumbleRoll -= twoPi * (ped.tumbleRoll / twoPi).rounded()
+                let settle = expf(-7 * dt)
+                ped.tumblePitch *= settle; ped.tumbleRoll *= settle
+                if ped.vx * ped.vx + ped.vz * ped.vz < 0.01 { ped.vx = 0; ped.vz = 0 }
+                if abs(ped.spinPitch) < 0.05 { ped.spinPitch = 0 }
+                if abs(ped.spinRoll) < 0.05 { ped.spinRoll = 0 }
+                if abs(ped.tumblePitch) < 0.02 { ped.tumblePitch = 0 }
+                if abs(ped.tumbleRoll) < 0.02 { ped.tumbleRoll = 0 }
+            }
+        }
+        // Limbs flail while the body flies; they go slack once it lies still.
+        let slide = (ped.vx * ped.vx + ped.vz * ped.vz).squareRoot()
+        let motion = abs(ped.vy) * 0.22 + slide * 0.12 + abs(ped.spinPitch) * 0.10 + abs(ped.spinRoll) * 0.10
+        ped.flail = clamp(ped.y > 0.02 ? max(0.4, motion) : motion * 0.7, 0, 1)
+        ped.phase += dt * (3 + 12 * ped.flail)
     }
 }

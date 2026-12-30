@@ -484,6 +484,238 @@ final class GameSessionTests: XCTestCase {
         XCTAssertEqual(s.hitMarker, 0, accuracy: 0.0001, "a car is not a pedestrian hit")
     }
 
+    func testVehicleBodyTiltsWithAccelerationBrakingAndCornering() {
+        let city = FixedCity.build()
+        // Open road, no colliders: Marisol Avenue at x = 0, heading south.
+        var car = VehicleEntity(id: 1, specIndex: 0, x: 0, z: 60, heading: 0)
+        var c = VehicleControls()
+        c.throttle = 1
+        var minPitch: Float = 0, maxPitch: Float = 0
+        for _ in 0..<60 {
+            VehiclePhysics.step(&car, controls: c, dt: step, city: city, colliders: [])
+            minPitch = min(minPitch, car.pitch)
+        }
+        // Accelerating lifts the nose (negative pitch).
+        XCTAssertLessThan(minPitch, -0.02)
+        XCTAssertGreaterThan(car.speed, 5)
+        // Braking dips the nose (positive pitch).
+        c = VehicleControls()
+        c.brake = 1
+        for _ in 0..<18 {
+            VehiclePhysics.step(&car, controls: c, dt: step, city: city, colliders: [])
+            maxPitch = max(maxPitch, car.pitch)
+        }
+        XCTAssertGreaterThan(maxPitch, 0.02)
+        // A hard right turn at speed leans the body outward (negative roll, right side up).
+        c = VehicleControls()
+        c.throttle = 1
+        for _ in 0..<90 { VehiclePhysics.step(&car, controls: c, dt: step, city: city, colliders: []) }
+        XCTAssertGreaterThan(car.speed, 9)
+        c.steer = 1
+        var minRoll: Float = 0
+        for _ in 0..<36 {
+            VehiclePhysics.step(&car, controls: c, dt: step, city: city, colliders: [])
+            minRoll = min(minRoll, car.roll)
+        }
+        XCTAssertLessThan(minRoll, -0.015, "cornering should roll the body outward")
+        XCTAssertLessThan(car.heading, -0.05, "steering right turns the car clockwise")
+        // Let go: the springs settle the body back to level.
+        for _ in 0..<240 { VehiclePhysics.step(&car, controls: VehicleControls(), dt: step, city: city, colliders: []) }
+        XCTAssertEqual(car.roll, 0, accuracy: 0.01)
+        XCTAssertEqual(car.pitch, 0, accuracy: 0.02)
+        // The tilt is part of the model matrix the renderer draws (positive pitch = nose down).
+        var m = VehicleEntity(id: 2, specIndex: 0, x: 0, z: 0, heading: 0)
+        m.pitch = 0.2
+        XCTAssertLessThan(m.modelMatrix.transformPoint(Vec3(0, 0, 1)).y, -0.15)
+        m.pitch = 0
+        m.roll = 0.2
+        XCTAssertGreaterThan(m.modelMatrix.transformPoint(Vec3(1, 0, 0)).y, 0.15)
+    }
+
+    func testRagdollFliesBouncesAndSettles() {
+        let loops = FixedCity.build().walkLoops
+        var ped = Pedestrian(bodyIndex: 2, loopIndex: 0, distance: 0, direction: 1, speed: 1.2, x: 0, z: 0, heading: 0)
+        PedestrianSim.knockDown(&ped, vx: 5, vy: 4, vz: 0, spinPitch: 6, spinRoll: -3)
+        XCTAssertTrue(ped.down)
+        XCTAssertEqual(ped.health, 0)
+        XCTAssertEqual(ped.downTimer, 9)
+        XCTAssertGreaterThan(ped.flail, 0.99)
+        var peakY: Float = 0
+        var bounced = false
+        var lastVy = ped.vy
+        for _ in 0..<30 {
+            PedestrianSim.step(&ped, dt: step, loops: loops)
+            peakY = max(peakY, ped.y)
+            if lastVy < -0.5 && ped.vy > 0.2 { bounced = true }
+            lastVy = ped.vy
+            XCTAssertGreaterThanOrEqual(ped.y, 0)
+        }
+        XCTAssertGreaterThan(peakY, 0.25, "the body lifts off the pavement")
+        XCTAssertTrue(bounced, "the body bounces once on the pavement")
+        XCTAssertTrue(ped.down)
+        // After 3 s the body rests on the ground, well clear of the start point, limbs slack.
+        for _ in 0..<180 { PedestrianSim.step(&ped, dt: step, loops: loops) }
+        XCTAssertEqual(ped.y, 0)
+        XCTAssertEqual(ped.vx, 0)
+        XCTAssertEqual(ped.vz, 0)
+        XCTAssertEqual(ped.tumblePitch, 0, accuracy: 0.02)
+        XCTAssertEqual(ped.tumbleRoll, 0, accuracy: 0.02)
+        XCTAssertLessThan(ped.flail, 0.05)
+        XCTAssertGreaterThan(ped.x, 1.5)
+        XCTAssertTrue(ped.down, "the body lies still until the timer runs out")
+        // The timer runs out: the body gets up with full health and no leftover motion.
+        ped.downTimer = 0.05
+        PedestrianSim.step(&ped, dt: 0.1, loops: loops)
+        XCTAssertFalse(ped.down)
+        XCTAssertEqual(ped.health, 100)
+        XCTAssertEqual(ped.y, 0)
+        XCTAssertEqual(ped.vx, 0)
+        XCTAssertEqual(ped.flail, 0)
+    }
+
+    func testRagdollStopsAtBuildingsAndWater() {
+        let loops = FixedCity.build().walkLoops
+        // A body thrown at a wall bounces off it and never enters the wall.
+        let wall = OBB(x: 4, z: 0, w: 1, d: 6, yaw: 0, height: 4)
+        var ped = Pedestrian(bodyIndex: 5, loopIndex: 0, distance: 0, direction: 1, speed: 1.2, x: 0, z: 0, heading: 0)
+        PedestrianSim.knockDown(&ped, vx: 12, vy: 2, vz: 0)
+        var maxX: Float = -100
+        for _ in 0..<180 {
+            PedestrianSim.step(&ped, dt: step, loops: loops, colliders: [wall])
+            maxX = max(maxX, ped.x)
+            XCTAssertFalse(wall.contains(x: ped.x, z: ped.z, margin: 0.3), "the body must stay out of the wall")
+        }
+        XCTAssertLessThanOrEqual(maxX, 3.5 - PedestrianSim.ragdollRadius + 0.02)
+        XCTAssertGreaterThan(maxX, 3.0, "the body reaches the wall before it bounces")
+        XCTAssertLessThan(ped.x, 3.2, "the bounce carries the body back from the wall")
+        XCTAssertEqual(ped.vx, 0)
+        XCTAssertTrue(ped.down)
+        // A body thrown toward the bay stops at the quay edge and never falls into the water.
+        var wet = Pedestrian(bodyIndex: 6, loopIndex: 0, distance: 0, direction: 1, speed: 1.2, x: -145, z: 300, heading: 0)
+        PedestrianSim.knockDown(&wet, vx: -30, vy: 2, vz: 0)
+        var minX: Float = 0
+        for _ in 0..<240 {
+            PedestrianSim.step(&wet, dt: step, loops: loops)
+            minX = min(minX, wet.x)
+            XCTAssertFalse(inHarborWater(wet.x, wet.z), "a body never enters the bay")
+        }
+        XCTAssertGreaterThanOrEqual(wet.x, FixedCityConfig.waterMaxX - 0.001)
+        XCTAssertLessThan(minX, -148, "the body slides to the quay edge")
+        XCTAssertEqual(wet.vx, 0)
+        XCTAssertEqual(wet.y, 0)
+    }
+
+    func testCarHitLaunchesPedestrianRagdoll() {
+        var city = FixedCity.build()
+        city.walkLoops[0] = WalkLoop(points: [Vec2(0, 74), Vec2(0, 76)])
+        let s = GameSession(city: city)
+        for i in s.peds.indices where s.peds[i].loopIndex == 0 {
+            s.peds[i].speed = 0
+            s.peds[i].distance = i == 0 ? 0 : 2
+        }
+        s.vehicles[0].x = 0
+        s.vehicles[0].z = 66
+        s.vehicles[0].heading = 0
+        s.vehicles[0].vx = 0; s.vehicles[0].vz = 0; s.vehicles[0].speed = 0
+        s.player.state.position = Vec3(0, 0, 66)
+        s.enterVehicle(0)
+        var drive = GameInput()
+        drive.r2 = 1
+        var hitFrame = -1
+        for i in 0..<180 {
+            s.update(input: drive, dt: step)
+            if s.peds[0].down { hitFrame = i; break }
+        }
+        XCTAssertGreaterThanOrEqual(hitFrame, 0, "the car should knock the pedestrian down")
+        let p = s.peds[0]
+        // The body is launched forward, faster than the car, lifted off the road and tumbling.
+        XCTAssertGreaterThan(p.vz, 3.0)
+        XCTAssertGreaterThan(p.vy, 0.5)
+        XCTAssertGreaterThan(abs(p.spinPitch) + abs(p.spinRoll), 1.0)
+        XCTAssertGreaterThan(p.flail, 0.5)
+        let zAtHit = p.z
+        // A few frames later the body is in the air, well above the pavement.
+        var peakY: Float = 0
+        for _ in 0..<24 {
+            s.update(input: drive, dt: step)
+            peakY = max(peakY, s.peds[0].y)
+        }
+        XCTAssertGreaterThan(peakY, 0.2)
+        // It lands, slides to rest and lies on the ground, pushed clear of the car.
+        for _ in 0..<180 { s.update(input: GameInput(), dt: step) }
+        let rest = s.peds[0]
+        XCTAssertEqual(rest.y, 0, accuracy: 0.001)
+        XCTAssertEqual(rest.vx, 0, accuracy: 0.001)
+        XCTAssertEqual(rest.vz, 0, accuracy: 0.001)
+        XCTAssertEqual(rest.tumblePitch, 0, accuracy: 0.02)
+        XCTAssertEqual(rest.tumbleRoll, 0, accuracy: 0.02)
+        XCTAssertTrue(rest.down)
+        XCTAssertGreaterThan(rest.z, zAtHit + 1.0)
+    }
+
+    func testBulletKnockdownStartsRagdoll() {
+        let city = FixedCity.build()
+        let s = GameSession(city: city)
+        s.player.state.yaw = 0
+        s.player.state.pitch = 0
+        let origin = s.player.state.position
+        s.peds[0].x = origin.x
+        s.peds[0].z = origin.z + 6
+        s.peds[0].speed = 0
+        s.peds[0].down = false
+        s.peds[0].health = 1
+        let z0 = s.peds[0].z
+        var shot = GameInput()
+        shot.r2 = 1
+        shot.pressed = [.r2]
+        s.update(input: shot, dt: step)
+        let p = s.peds[0]
+        XCTAssertTrue(p.down, "one pistol round should knock the pedestrian down")
+        XCTAssertEqual(p.health, 0)
+        // The body falls back along the shot, with a lift off the ground.
+        XCTAssertGreaterThan(p.vz, 2.5)
+        XCTAssertGreaterThan(p.vy, 1.0)
+        XCTAssertGreaterThan(p.y, 0)
+        XCTAssertGreaterThan(p.flail, 0.4)
+        // The body lands behind its old spot and lies still there.
+        for _ in 0..<120 { s.update(input: GameInput(), dt: step) }
+        let rest = s.peds[0]
+        XCTAssertEqual(rest.y, 0, accuracy: 0.001)
+        XCTAssertEqual(rest.vz, 0, accuracy: 0.001)
+        XCTAssertTrue(rest.down)
+        XCTAssertGreaterThan(rest.z, z0 + 0.4)
+        XCTAssertLessThan(rest.z, z0 + 3.0)
+    }
+
+    func testExitedMovingCarCoastsToAStop() {
+        let city = FixedCity.build()
+        let s = GameSession(city: city)
+        s.vehicles[0].x = 0
+        s.vehicles[0].z = 100
+        s.vehicles[0].heading = 0
+        s.vehicles[0].vx = 0; s.vehicles[0].vz = 0; s.vehicles[0].speed = 0
+        s.player.state.position = Vec3(0, 0, 100)
+        s.enterVehicle(0)
+        var drive = GameInput()
+        drive.r2 = 1
+        for _ in 0..<90 { s.update(input: drive, dt: step) }
+        let movingZ = s.vehicles[0].z
+        XCTAssertGreaterThan(s.vehicles[0].speed, 5)
+        var exit = GameInput()
+        exit.pressed = [.triangle]
+        s.update(input: exit, dt: step)
+        XCTAssertTrue(s.isOnFoot)
+        XCTAssertGreaterThan(s.vehicles[0].speed, 3, "the car keeps its speed when Rhea steps out")
+        // The empty car coasts on with the handbrake on and stops by itself.
+        for _ in 0..<360 { s.update(input: GameInput(), dt: step) }
+        let v = s.vehicles[0]
+        XCTAssertEqual(v.speed, 0, accuracy: 0.05)
+        XCTAssertEqual(v.vx, 0, accuracy: 0.05)
+        XCTAssertEqual(v.vz, 0, accuracy: 0.05)
+        XCTAssertGreaterThan(v.z, movingZ + 1.0, "the car rolls on after the driver steps out")
+        XCTAssertLessThan(v.z, movingZ + 40)
+    }
+
     func testPedestrianDownAndRespawn() {
         var ped = Pedestrian(bodyIndex: 3, loopIndex: 0, distance: 0, direction: 1, speed: 1.2, x: 0, z: 0, heading: 0)
         let loops = FixedCity.build().walkLoops
