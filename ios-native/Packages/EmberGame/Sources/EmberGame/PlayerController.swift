@@ -81,7 +81,9 @@ public final class PlayerController {
         state.pitch = clamp(state.pitch + deltaPitch, minPitch, maxPitch)
     }
 
-    public func update(input: PlayerInput, dt: Float, colliders: [OBB]) {
+    /// `colliders` are the buildings and props; `vehicles` are the footprints of the cars near the
+    /// player (oriented boxes in the XZ plane). Both block the player, so Rhea can not walk through a car.
+    public func update(input: PlayerInput, dt: Float, colliders: [OBB], vehicles: [OBB] = []) {
         state.aiming = input.aiming
         // Camera-relative wish direction on the ground plane.
         let f = Vec3(fsin(state.yaw), 0, fcos(state.yaw))
@@ -135,7 +137,7 @@ public final class PlayerController {
         var target = state.position
         target.x += state.velocityX * dt
         target.z += state.velocityZ * dt
-        let resolved = resolveHorizontal(from: state.position, to: target, colliders: colliders)
+        let resolved = resolveHorizontal(from: state.position, to: target, colliders: colliders, vehicles: vehicles)
         // If a wall cancelled part of the motion, remove that velocity component so we do not stick.
         if abs(resolved.x - target.x) > 1e-4 { state.velocityX = 0 }
         if abs(resolved.z - target.z) > 1e-4 { state.velocityZ = 0 }
@@ -163,7 +165,7 @@ public final class PlayerController {
         state.horizontalSpeed = (state.velocityX * state.velocityX + state.velocityZ * state.velocityZ).squareRoot()
     }
 
-    private func resolveHorizontal(from old: Vec3, to target: Vec3, colliders: [OBB]) -> (x: Float, z: Float) {
+    private func resolveHorizontal(from old: Vec3, to target: Vec3, colliders: [OBB], vehicles: [OBB]) -> (x: Float, z: Float) {
         let limX0 = FixedCityConfig.minX + 8, limX1 = FixedCityConfig.maxX - 8
         let limZ0 = FixedCityConfig.minZ + 8, limZ1 = FixedCityConfig.maxZ - 8
         var x = clamp(target.x, limX0, limX1)
@@ -181,12 +183,28 @@ public final class PlayerController {
             }
         }
 
-        // Push the player out of oriented building footprints (circle vs box, XZ plane).
+        // Push the player out of oriented building footprints and car bodies (circle vs box, XZ plane).
+        // Repeating the pass lets a player squeezed between a wall and a car slide free.
         for _ in 0..<3 {
             for box in colliders {
                 if box.top <= 0.25 { continue }
                 let res = box.pushCircle(x: x, z: z, radius: radius)
                 if res.hit { x = res.x; z = res.z }
+            }
+            for box in vehicles {
+                let res = box.pushCircle(x: x, z: z, radius: radius)
+                if res.hit { x = res.x; z = res.z }
+            }
+        }
+        // A push from a car at the quay edge must not drop the player into the bay.
+        if inHarborWater(x, z) {
+            if !inHarborWater(x, old.z) {
+                z = old.z
+            } else if !inHarborWater(old.x, z) {
+                x = old.x
+            } else {
+                x = old.x
+                z = old.z
             }
         }
         return (clamp(x, limX0, limX1), clamp(z, limZ0, limZ1))
