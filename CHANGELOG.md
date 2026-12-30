@@ -14,10 +14,11 @@
 
 - Local `swift test` (Swift 6.0.3, Linux): `EmberCore` 29/29, `EmberWorld` 9/9, `EmberGame` 36/36.
 - `swiftc -parse` accepts `Renderer.swift` and `ShaderTypes.swift`; `VolumetricUniforms` is 48 bytes (three `float4`s) in Swift; a script check found balanced braces, parentheses and brackets in `Shaders.metal` and all eleven shader entry point names required by the renderer.
+- CI run [52847748766](https://github.com/1446525/emberline/actions/runs/52847748766) (commit `b6f7a708`): the ubuntu job "Swift core tests" passed, and the macOS `device` job (XcodeGen + `xcodebuild` for iphoneos arm64, unsigned) succeeded: `Shaders.metal` (with `ember_volumetric_fragment` and the composite change, and the reflections pass from the previous section), `Renderer.swift`, `ShaderTypes.swift` and the app compile and link for iOS and the unsigned IPA was packaged.
 
 ### Not verified / limits
 
-- `Shaders.metal`, `Renderer.swift` and the app were **not compiled for iOS** and not viewed in the Simulator or on a device: there is no Metal compiler in this environment and the macOS CI runners did not start. The shader and the encoder setup were reviewed by hand only; the first build and smoke run must happen on a Mac or on a macOS CI runner.
+- The Simulator job of run 52847748766 stayed queued, so the app was **not launched and not viewed** in the Simulator or on a device; the device build proves the shader and the renderer compile, not how the light shafts look. The shader and the encoder setup were checked by the compiler and by hand.
 - The look of the light shafts (brightness, noise from the 32 jittered steps at half resolution, the haze on the horizon and on dark facades) and the frame cost of the extra shadow-map march are unmeasured. The density, intensity and phase constants are first estimates.
 - Single scattering only, sun only: no ambient or sky in-scattering, no local light sources (street lamps, muzzle flash), one fog layer with height falloff. The shadow map covers a ±70 m box around the camera target, so beyond it the air always counts as lit. The march stops at the depth buffer, so fog in front of the visible surface only.
 
