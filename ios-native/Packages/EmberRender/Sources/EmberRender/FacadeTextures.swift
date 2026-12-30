@@ -99,7 +99,7 @@ enum FacadeTextures {
                 while x < s {
                     let v = hash2(col, row, r.seed)
                     if v > 0.5 {
-                        fill(albedo, x, y, 30, 28, v > 0.75 ? (1, 1, 1) : (0, 0, 0), 0.05 + (v - 0.5) * 0.08)
+                        fill(albedo, x, y, 30, 28, v > 0.75 ? (1, 1, 1) : (0, 0, 0), CGFloat(0.05 + (v - 0.5) * 0.08))
                     }
                     fill(albedo, x, y, 2.0, 30, (0, 0, 0), 0.10)
                     x += 32
@@ -121,7 +121,7 @@ enum FacadeTextures {
                 }
                 if row % 2 == 0 {
                     let v = hash2(row, 3, r.seed)
-                    fill(albedo, 0, y + 8, s, 30, (0, 0, 0), 0.03 + v * 0.04)
+                    fill(albedo, 0, y + 8, s, 30, (0, 0, 0), CGFloat(0.03 + v * 0.04))
                 }
                 y += 64
                 row += 1
@@ -142,9 +142,10 @@ enum FacadeTextures {
                     // Spandrel (opaque band at the floor edge).
                     fill(albedo, x0, y0, w, 44, shade(r.wall, 1.25))
                     if lit {
-                        let c = (min(1, litColor.0), min(1, litColor.1 * (0.88 + warm * 0.2)), min(1, litColor.2 * (0.8 + warm * 0.3)))
+                        let wf = CGFloat(warm)
+                        let c: (CGFloat, CGFloat, CGFloat) = (min(1, litColor.0), min(1, litColor.1 * (0.88 + wf * 0.2)), min(1, litColor.2 * (0.8 + wf * 0.3)))
                         fill(albedo, x0, y0 + 44, w, h - 44, c)
-                        fill(emissive, x0, y0 + 44, w, h - 44, litEmissive, 0.55 + warm * 0.45)
+                        fill(emissive, x0, y0 + 44, w, h - 44, litEmissive, 0.55 + CGFloat(warm) * 0.45)
                         // Blinds.
                         let blind = CGFloat(hash2(bay, fl, r.seed + 9)) * 0.5
                         fill(albedo, x0, y0 + 44, w, (h - 44) * blind, (0.8, 0.72, 0.58), 0.55)
@@ -201,7 +202,7 @@ enum FacadeTextures {
                     let warm = hash2(bay, fl, r.seed + 3)
                     if lit {
                         fill(albedo, wx, wy, winW, winH, litColor)
-                        fill(emissive, wx, wy, winW, winH, litEmissive, 0.55 + warm * 0.45)
+                        fill(emissive, wx, wy, winW, winH, litEmissive, 0.55 + CGFloat(warm) * 0.45)
                         // Curtain / blind shape.
                         if warm > 0.45 {
                             fill(albedo, wx, wy, winW * 0.34, winH, (0.86, 0.76, 0.60), 0.50)

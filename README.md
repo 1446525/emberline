@@ -4,7 +4,7 @@ An original, open-world crime game for iPhone (and any WebGL2 browser). You play
 
 EMBERLINE is an original IP: setting, districts, characters, story, vehicles, map and every texture, model and sound are original. Models, facades, signs and audio are generated in code; the PBR surface textures are generated procedurally and bundled as PNG files in `public/textures/`. It does not use any GTA assets, names or code.
 
-**Native iOS rebuild (in progress):** `ios-native/` is a Swift + Metal + SwiftUI version of the game for iOS 17+. Milestone 1 is an on-foot slice: the generated city of Port Caligo rendered with Metal, a third-person player with collision and jumping, touch controls, and a SwiftUI title screen / HUD. See [docs/NATIVE_IOS.md](docs/NATIVE_IOS.md) for status, architecture and what is still missing. The WebGL game and its `ios/` WKWebView shell are unchanged and keep working.
+**Native iOS rebuild (in progress):** `ios-native/` is a Swift + Metal + SwiftUI version of the game for iOS 17+. Milestone 2 has a fixed, hand-built Port Caligo (16 hand-authored roads, roundabout, 190 individual buildings, 201 props), 36 drivable vehicles with their own physics specs, 56 pedestrians built from 16 body models (Rhea, the player, is one of them), six weapons, an HDR Metal renderer (MSAA, GGX, bloom, clouds) and the PS5 control scheme (touch overlay + real controller) with sensitivity settings. See [docs/NATIVE_IOS.md](docs/NATIVE_IOS.md) for status, architecture and what is still missing. The WebGL game and its `ios/` WKWebView shell are unchanged and keep working.
 
 ## Screenshots
 
@@ -34,7 +34,7 @@ Screenshots are not stored in this repository. The automated QA drivers (`script
 
 - **Engine:** Three.js r0.180.0 (WebGL2), TypeScript, bundled by esbuild into one IIFE `app.js` (≈860 kB) + `app.css`.
 - **iOS app:** a small Swift UIKit + `WKWebView` shell (`ios/Emberline`), project generated with XcodeGen (`ios/project.yml`), loading the bundled `web/index.html` offline with `loadFileURL`.
-- **Native iOS app (milestone 1):** Swift 5 + Metal + SwiftUI in `ios-native/` (XcodeGen `ios-native/project.yml`, bundle id `com.portcaligo.emberline.native`, iOS 17.0+, iPhone + iPad, landscape). Swift packages `EmberCore` (math, RNG, fixed stepper), `EmberWorld` (city generator), `EmberGame` (player + camera) and `EmberRender` (Metal renderer).
+- **Native iOS app (milestone 2):** Swift 5 + Metal + SwiftUI in `ios-native/` (XcodeGen `ios-native/project.yml`, bundle id `com.portcaligo.emberline.native`, iOS 17.0+, iPhone + iPad, landscape). Swift packages `EmberCore` (math, mesh builders, OBB collision, RNG, fixed stepper), `EmberWorld` (fixed city data + queries), `EmberGame` (player, 36 vehicles, 16 character bodies and pedestrians, 6 weapons, PS5 input and settings, `GameSession`) and `EmberRender` (HDR Metal renderer: city, vehicle, character and weapon meshes, facade textures, bloom).
 - **CI/CD:** GitHub Actions — `ci.yml` (typecheck, unit tests, web build on Linux), `ios.yml` (`macos-26` runner with Xcode 26.6: builds a real arm64 device app and packages an unsigned IPA; signed IPA and GitHub Release steps run only when Apple signing secrets are configured), `ios-sim.yml` (`macos-26`: builds for the iOS Simulator, boots an iPhone simulator, installs and launches the app with `-EmberlineSmokeTest 1` and uploads screenshots, app log and a pass/fail summary from `ios/simulator-smoke.py`) and `ios-native.yml` (Swift core tests on Linux + native Simulator build and smoke launch on `macos-26`).
 
 ## Run it in a browser

@@ -465,7 +465,7 @@ enum WorldMeshBuilder {
             }
             local.add(.trim) { g in
                 // Window mullions and the fascia above the shopfront.
-                for k in -2...2 as [Float] {
+                for k in [-2.0, -1.0, 0.0, 1.0, 2.0] as [Float] {
                     let x = k * (w * 0.19)
                     g.addBox(minX: x - 0.10, maxX: x + 0.10, minZ: zf + 0.08, maxZ: zf + 0.20, y0: 0.5, y1: 3.3)
                 }
