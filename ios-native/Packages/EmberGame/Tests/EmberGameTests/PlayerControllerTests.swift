@@ -84,7 +84,7 @@ final class PlayerControllerTests: XCTestCase {
         run(p, 0.5, move: SIMD2(1, 1), colliders: [wall])
         XCTAssertEqual(p.state.position.z, 4 - p.radius, accuracy: 0.02)
         XCTAssertLessThan(p.state.position.x, -1.0)
-        XCTAssertEqual(p.state.position.x, -0.5 * p.walkSpeed / fsqrt(2), accuracy: 0.05)
+        XCTAssertEqual(p.state.position.x, -0.5 * p.walkSpeed / 2.0.squareRoot(), accuracy: 0.05)
     }
 
     func testHarborWaterBlocksWalking() {
