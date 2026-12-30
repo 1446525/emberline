@@ -1,0 +1,34 @@
+name: Sync x
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        required: true
+      sha:
+        required: true
+      msg:
+        required: true
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch tarball
+        run: |
+          curl -sSL -m 240 -o /tmp/sync.tar.xz "${{ inputs.url }}"
+          echo "${{ inputs.sha }}  /tmp/sync.tar.xz" | sha256sum -c -
+      - name: Extract and push
+        env:
+          MSG: ${{ inputs.msg }}
+        run: |
+          tar -xJf /tmp/sync.tar.xz -C .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "nothing to commit"; exit 0; fi
+          git commit -m "$MSG"
+          git push
