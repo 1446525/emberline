@@ -99,7 +99,7 @@ struct GameOverlayView: View {
                         .padding(.vertical, 9)
                         .background(Capsule().fill(Color.black.opacity(0.62)))
                         .overlay(Capsule().strokeBorder(Color(red: 1.0, green: 0.54, blue: 0.16).opacity(0.85), lineWidth: 1.5))
-                        .padding(.bottom, 18)
+                        .padding(.bottom, 96)
                 }
             }
 

@@ -70,7 +70,7 @@ extension SceneMaterial {
         case .sign(let i):
             let colors: [(Float, Float, Float)] = [(1.0, 0.72, 0.32), (0.45, 0.82, 1.0), (1.0, 0.32, 0.24)]
             let c = colors[Int(i) % colors.count]
-            return MaterialDescriptor(albedo: textures.white, normal: nil, emissive: textures.white, baseColor: SIMD4<Float>(c.0 * 0.35, c.1 * 0.35, c.2 * 0.35, 1), roughness: 0.5, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: 3.2)
+            return MaterialDescriptor(albedo: textures.white, normal: nil, emissive: textures.white, baseColor: SIMD4<Float>(c.0 * 0.35, c.1 * 0.35, c.2 * 0.35, 1), roughness: 0.5, metallic: 0, hasAlbedo: false, hasNormal: false, emissiveStrength: 1.5, emissiveColor: SIMD4<Float>(c.0, c.1, c.2, 1))
         case .lampPole:
             return solid(0.10, 0.11, 0.12, roughness: 0.5, metallic: 0.7)
         case .lampGlow:

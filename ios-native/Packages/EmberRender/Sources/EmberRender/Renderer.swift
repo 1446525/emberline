@@ -405,7 +405,7 @@ public final class Renderer {
             model: model,
             baseColor: d.baseColor,
             pbr: SIMD4<Float>(d.hasAlbedo ? 1 : 0, d.hasNormal ? 1 : 0, d.roughness, d.metallic),
-            emissive: SIMD4<Float>(1, 1, 1, d.emissiveStrength)
+            emissive: SIMD4<Float>(d.emissiveColor.x, d.emissiveColor.y, d.emissiveColor.z, d.emissiveStrength)
         )
         enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&draw, length: MemoryLayout<DrawUniforms>.stride, index: 2)
@@ -493,8 +493,8 @@ public final class Renderer {
         // Late afternoon: warm low sun, cool sky fill, light warm haze.
         f.sunDir = SIMD4<Float>(sunDir.x, sunDir.y, sunDir.z, 3.2)
         f.sunColor = SIMD4<Float>(1.0, 0.84, 0.64, 1.0)
-        f.skyColor = SIMD4<Float>(0.34, 0.52, 0.92, 0.50)
-        f.groundColor = SIMD4<Float>(0.26, 0.22, 0.19, 0)
+        f.skyColor = SIMD4<Float>(0.36, 0.54, 0.94, 0.92)
+        f.groundColor = SIMD4<Float>(0.30, 0.27, 0.24, 0)
         f.fogColor = SIMD4<Float>(0.82, 0.66, 0.54, 0.00042)
         return f
     }

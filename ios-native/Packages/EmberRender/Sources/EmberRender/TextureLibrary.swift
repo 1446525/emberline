@@ -17,6 +17,7 @@ struct MaterialDescriptor {
     var hasAlbedo: Bool
     var hasNormal: Bool
     var emissiveStrength: Float
+    var emissiveColor: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1)
 }
 
 final class TextureLibrary {

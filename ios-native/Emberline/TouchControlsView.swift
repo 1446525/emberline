@@ -37,7 +37,7 @@ struct TouchControlsView: View {
                         PadButtonView(input: input, button: .r1, caption: "SWAP", diameter: 52)
                         Spacer().frame(width: geo.size.width * 0.06)
                     }
-                    .padding(.top, 8)
+                    .padding(.top, 66)
                     Spacer()
                 }
 
