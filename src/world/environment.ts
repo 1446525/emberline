@@ -43,7 +43,7 @@ interface Palette {
 const NIGHT: PaletteRaw = {
   top: '#040817', horizon: '#0b1630', ground: '#06090f', sun: '#8ea4db',
   hemiSky: '#1a2946', hemiGround: '#080a10', fog: '#0a1120', cloudLit: '#24334f', cloudDark: '#0a101d',
-  sunI: 0.5, hemiI: 0.52, exposure: 0.96, star: 1.0,
+  sunI: 0.55, hemiI: 0.64, exposure: 1.0, star: 1.0,
 };
 const DAWN: PaletteRaw = {
   top: '#17264a', horizon: '#d97858', ground: '#2a2020', sun: '#ff9b68',
@@ -83,7 +83,7 @@ const SUNSET: PaletteRaw = {
 const DUSK: PaletteRaw = {
   top: '#0b1439', horizon: '#54376c', ground: '#171520', sun: '#d07a7a',
   hemiSky: '#394372', hemiGround: '#191720', fog: '#2b2b4f', cloudLit: '#6e587f', cloudDark: '#1c1f3e',
-  sunI: 0.55, hemiI: 0.57, exposure: 0.99, star: 0.72,
+  sunI: 0.55, hemiI: 0.63, exposure: 0.99, star: 0.72,
 };
 
 const PALETTE_KEYS: Array<{ h: number; p: PaletteRaw }> = [
@@ -662,7 +662,7 @@ export class Environment {
     const old = this.envRT;
     this.envRT = this.pmrem.fromScene(this.envScene, 0.035, 0.1, 200);
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = lerp(0.55, 0.95, 1 - this.nightFactor);
+    this.scene.environmentIntensity = lerp(0.74, 1.0, 1 - this.nightFactor);
     if (old) old.dispose();
   }
 

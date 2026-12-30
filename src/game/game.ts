@@ -1,6 +1,10 @@
 // EMBERLINE - game orchestrator: world streaming, third-person player, vehicles, combat,
 // traffic, pedestrians, police, interiors, campaign, HUD, audio, saving and debug hooks.
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   CITY, DEFAULT_SETTINGS, GAME_VERSION, QUALITY_PRESETS, SPAWN, START_TIME_HOURS, VEHICLE_SPECS, WEAPONS, WEAPON_BY_ID, WORLD,
   type QualityId, type QualityPreset, type Settings, type WeaponSpec,
@@ -92,6 +96,8 @@ export class Game {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
+  private composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
   readonly mats: GameMaterials;
   readonly collision = new CollisionWorld();
   readonly worldRoot = new THREE.Group();
@@ -181,6 +187,15 @@ export class Game {
     this.renderer.domElement.id = 'game-canvas';
     this.renderer.domElement.setAttribute('tabindex', '0');
     this.camera = new THREE.PerspectiveCamera(this.settings.fov, 16 / 9, 0.28, 6500);
+    // Post-processing chain: multisampled HDR target -> bloom on bright emissives/sun glints -> ACES output.
+    const rtW = Math.max(2, Math.floor((this.root.clientWidth || window.innerWidth || 1280) * this.renderer.getPixelRatio()));
+    const rtH = Math.max(2, Math.floor((this.root.clientHeight || window.innerHeight || 720) * this.renderer.getPixelRatio()));
+    const hdrTarget = new THREE.WebGLRenderTarget(rtW, rtH, { type: THREE.HalfFloatType, samples: p0.antialias ? 4 : 0 });
+    this.composer = new EffectComposer(this.renderer, hdrTarget);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(rtW, rtH), 0.4, 0.7, 0.86);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
     this.mats = getMaterials(Math.min(8, this.renderer.capabilities.getMaxAnisotropy(), p0.anisotropy));
     this.worldRoot.name = 'world';
     this.scene.add(this.worldRoot);
@@ -728,6 +743,10 @@ export class Game {
     const w = this.root.clientWidth || window.innerWidth;
     const h = this.root.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(w, h);
+    }
     this.camera.aspect = Math.max(0.1, w / Math.max(1, h));
     this.camera.updateProjectionMatrix();
     if (this.fx) {
@@ -755,7 +774,7 @@ export class Game {
     }
     if (this.renderEnabled) {
       try {
-        this.renderer.render(this.scene, this.camera);
+        this.drawScene();
       } catch (err) {
         this.pushError('render: ' + String(err));
       }
@@ -763,12 +782,17 @@ export class Game {
     this.input.endFrame();
   }
 
+  private drawScene(): void {
+    if (QUALITY_PRESETS[this.settings.quality].bloom) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
+  }
+
   private renderEnabled = true;
 
   /** QA helper: draw exactly one frame (used when continuous rendering is disabled). */
   debugRenderOnce(): void {
     try {
-      this.renderer.render(this.scene, this.camera);
+      this.drawScene();
     } catch (err) {
       this.pushError('render: ' + String(err));
     }

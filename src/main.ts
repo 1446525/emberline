@@ -1,5 +1,6 @@
 // Entry point: boots the game, exposes the debug API used by automated tests.
 import { Game } from './game/game';
+import { preloadTextureAssets } from './world/textureAssets';
 
 declare global {
   interface Window {
@@ -7,7 +8,7 @@ declare global {
   }
 }
 
-function boot(): void {
+async function boot(): Promise<void> {
   const root = document.getElementById('game-root');
   const uiRoot = document.getElementById('ui-root');
   if (!root || !uiRoot) throw new Error('Missing #game-root or #ui-root');
@@ -17,9 +18,15 @@ function boot(): void {
   rotate.innerHTML = '<div class="phone-icon"></div><h2>Turn your iPhone sideways</h2><p>EMBERLINE is played in landscape. Rotate your device to continue.</p>';
   document.body.appendChild(rotate);
 
+  // Load the bundled PNG textures (textures/*.png) before the materials are built.
+  const bootT0 = performance.now();
+  await preloadTextureAssets();
+  const assetsMs = Math.round(performance.now() - bootT0);
+
   let game: Game;
   try {
     game = new Game(root, uiRoot);
+    console.info(`[EMBERLINE] boot: textures ${assetsMs} ms, game ${Math.round(performance.now() - bootT0 - assetsMs)} ms`);
   } catch (err) {
     console.error('[EMBERLINE] fatal boot error', err);
     uiRoot.innerHTML = `<div class="fatal-error"><h1>EMBERLINE could not start</h1><p>${String(err)}</p><p>This build needs WebGL2. Try a recent Safari or Chrome.</p></div>`;
@@ -72,7 +79,7 @@ function boot(): void {
 }
 
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', boot);
+  document.addEventListener('DOMContentLoaded', () => { void boot(); });
 } else {
-  boot();
+  void boot();
 }

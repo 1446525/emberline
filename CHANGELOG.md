@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-30 — graphics pass (v0.2.0)
+
+### Added
+
+- **Bundled PBR texture set (17 PNG files, 7.4 MB, in `public/textures/`).** `scripts/gen-textures.mjs` (pure Node: PNG encoder + seamless noise; no browser and no third-party art) generates 1024² asphalt (albedo, normal, roughness), sidewalk (albedo, normal) and ground-detail (albedo, normal) maps, plus 512² concrete, brick, clay roof tile, standing-seam roof metal and wood plank albedo + normal maps. `npm run build` copies them to `dist/textures/`; `npm run build:ios` stages them into the iOS bundle (`web/textures/`), so every build ships its textures. `src/world/textureAssets.ts` preloads them before materials are built; a missing file falls back to the old procedural canvas texture.
+- **New facade generator (`src/world/facadeTex.ts`).** 1024² facades (up from 512²): per-brick and per-block relief, bevelled frames, sills with cast shadows, mullions, blinds, curtains, silhouettes, wall AC units, rain streaks, floor string courses and stronger ground grime. Each facade gets a tangent-space normal map (from a height pass) and keeps its emissive window map for night lighting.
+- **Post-processing (`src/game/game.ts`).** `EffectComposer` (4× multisampled half-float HDR target) → `UnrealBloomPass` (strength 0.4, radius 0.7, threshold 0.86) → `OutputPass` (ACES + sRGB), active on the High and Ultra presets; Low and Medium render directly as before. Resized with the canvas and on quality changes.
+- **Material and lighting upgrades (`src/world/materials.ts`, `src/world/environment.ts`).** Normal maps and roughness map on asphalt, sidewalk, ground, concrete and rock; normal maps on roofs, wood and all facades; clear-coat `MeshPhysicalMaterial` car paint; brighter glass/rim/chrome; slightly brighter night ambient and IBL.
+- `npm run gen:textures`; boot timing log (`[EMBERLINE] boot: textures … ms, game … ms`).
+
+### Verified
+
+- `npm run typecheck` clean; `npm test` 11/11; `npm run build` OK (`dist/app.js` 916,323 bytes, SHA-256 `10114680d0f419134a76bfa2c27e257dc29404292e98b6a94b5b3afd6c753209`, plus 17 texture PNGs in `dist/textures/`). In-page boot: textures 96 ms, game 810 ms (software Chromium VM).
+- `qa-play.mjs` 19/19, `qa-touch.mjs` 6/6, `qa-deep.mjs` 22/22 (run 7), 0 runtime errors — the same results as before the graphics pass.
+- Visual review of captured frames (title, day, night, rain, driving, deep-QA shots): textured facades with visible brick/block relief and window detail, textured pavement and asphalt with wet reflections, street shadows, glowing night windows and headlights.
+
+### Notes
+
+- EMBERLINE is still a stylized low-poly WebGL game. The graphics pass narrows the gap but does not reach GTA V: GTA V uses hand-made art, native code and a large art budget. Real iPhone frame rate with bloom on High/Ultra is still unmeasured.
+
 ## 2026-12-29 — verification pass (after 1.0.0)
 
 ### Added

@@ -9,7 +9,7 @@ type MatMap = Record<string, THREE.Material>;
 export class GameMaterials {
   readonly mats: MatMap = {};
   readonly facadeMats = new Map<string, THREE.MeshStandardMaterial>();
-  private paints = new Map<string, THREE.MeshStandardMaterial>();
+  private paints = new Map<string, THREE.MeshPhysicalMaterial>();
   private nightMats: Array<{ mat: THREE.MeshStandardMaterial; base: number; night: number }> = [];
   asphalt!: THREE.MeshStandardMaterial;
   sidewalk!: THREE.MeshStandardMaterial;
@@ -53,32 +53,39 @@ export class GameMaterials {
 
   private build(): void {
     // --- Terrain & roads ---
+    const nv = (s: number) => new THREE.Vector2(s, s);
     this.add('ground', new THREE.MeshStandardMaterial({
-      map: TEX.groundDetail, normalMap: TEX.groundNormal, normalScale: new THREE.Vector2(0.55, 0.55),
-      roughness: 0.96, metalness: 0.0, vertexColors: true,
+      map: TEX.groundDetail, normalMap: TEX.groundNormal, normalScale: nv(1.0),
+      roughness: 0.96, metalness: 0.0, vertexColors: true, envMapIntensity: 0.35,
     }));
     this.asphalt = this.std('asphalt', {
-      map: TEX.asphalt, normalMap: TEX.asphaltNormal, normalScale: new THREE.Vector2(0.5, 0.5),
-      roughness: 0.86, metalness: 0.05, envMapIntensity: 0.75,
+      map: TEX.asphalt, normalMap: TEX.asphaltNormal, normalScale: nv(1.0),
+      roughnessMap: TEX.asphaltRough ?? undefined,
+      roughness: 0.86, metalness: 0.05, envMapIntensity: 0.9,
     });
-    this.add('dirt_road', new THREE.MeshStandardMaterial({ map: TEX.groundDetail, color: 0x7d674c, roughness: 0.97 }));
+    this.add('dirt_road', new THREE.MeshStandardMaterial({
+      map: TEX.groundDetail, normalMap: TEX.groundNormal, normalScale: nv(0.7), color: 0x8d7458, roughness: 0.97,
+    }));
     this.sidewalk = this.std('sidewalk', {
-      map: TEX.sidewalk, normalMap: TEX.sidewalkNormal, normalScale: new THREE.Vector2(0.5, 0.5),
+      map: TEX.sidewalk, normalMap: TEX.sidewalkNormal, normalScale: nv(1.1),
       roughness: 0.9, metalness: 0.02, envMapIntensity: 0.6,
     });
-    this.add('curb', new THREE.MeshStandardMaterial({ color: 0x8a8880, roughness: 0.92 }));
+    this.add('curb', new THREE.MeshStandardMaterial({ color: 0x8f8d85, roughness: 0.92 }));
     this.add('lot_asphalt', new THREE.MeshStandardMaterial({
-      map: TEX.asphalt, normalMap: TEX.asphaltNormal, color: 0xb8b8b8, roughness: 0.9, metalness: 0.02,
+      map: TEX.asphalt, normalMap: TEX.asphaltNormal, normalScale: nv(0.9), color: 0xd0d0d0,
+      roughnessMap: TEX.asphaltRough ?? undefined, roughness: 0.9, metalness: 0.02,
     }));
-    this.add('parking_concrete', new THREE.MeshStandardMaterial({ map: TEX.sidewalk, color: 0xc6c2b8, roughness: 0.9 }));
+    this.add('parking_concrete', new THREE.MeshStandardMaterial({
+      map: TEX.sidewalk, normalMap: TEX.sidewalkNormal, normalScale: nv(0.8), color: 0xd8d4c8, roughness: 0.9,
+    }));
     this.std('marking_white', { color: 0xe9e6dc, roughness: 0.72, metalness: 0.0 });
     this.std('marking_yellow', { color: 0xdfb23e, roughness: 0.72, metalness: 0.0 });
-    this.std('concrete', { map: TEX.groundDetail, color: 0xb5b2aa, roughness: 0.86, metalness: 0.02 });
-    this.std('concrete_dark', { map: TEX.groundDetail, color: 0x7d7c78, roughness: 0.88 });
-    this.std('plaza', { map: TEX.sidewalk, color: 0xc7bfae, roughness: 0.84 });
-    this.std('lawn', { map: TEX.groundDetail, color: 0x4f7a40, roughness: 0.95 });
-    this.std('park_path', { map: TEX.groundDetail, color: 0xb7a88b, roughness: 0.95 });
-    this.std('sand_lot', { map: TEX.groundDetail, color: 0xc8a36d, roughness: 0.97 });
+    this.std('concrete', { map: TEX.concrete, normalMap: TEX.concreteNormal ?? undefined, normalScale: nv(0.75), color: 0xe9e6df, roughness: 0.86, metalness: 0.02 });
+    this.std('concrete_dark', { map: TEX.concrete, normalMap: TEX.concreteNormal ?? undefined, normalScale: nv(0.75), color: 0x969490, roughness: 0.88 });
+    this.std('plaza', { map: TEX.sidewalk, normalMap: TEX.sidewalkNormal, normalScale: nv(0.8), color: 0xd9d1c2, roughness: 0.84 });
+    this.std('lawn', { map: TEX.groundDetail, normalMap: TEX.groundNormal, normalScale: nv(0.8), color: 0x4f7a40, roughness: 0.95 });
+    this.std('park_path', { map: TEX.groundDetail, normalMap: TEX.groundNormal, normalScale: nv(0.6), color: 0xb7a88b, roughness: 0.95 });
+    this.std('sand_lot', { map: TEX.groundDetail, normalMap: TEX.groundNormal, normalScale: nv(0.7), color: 0xc8a36d, roughness: 0.97 });
     this.std('field', { map: TEX.field, roughness: 0.95, metalness: 0.0 });
     this.std('field_wheat', { map: TEX.field, color: 0xe2bd66, roughness: 0.95, metalness: 0.0 });
     this.std('field_green', { map: TEX.field, color: 0xa2c27c, roughness: 0.95, metalness: 0.0 });
@@ -86,22 +93,26 @@ export class GameMaterials {
     this.add('grass_tuft', new THREE.MeshBasicMaterial({ map: TEX.grassTuft, transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, color: 0x89a467 }));
 
     // --- Roofs & structural surfaces ---
-    this.std('roof', { map: TEX.roofFlat, color: 0x9a9892, roughness: 0.95, metalness: 0.04 });
-    this.std('roof_tile', { map: TEX.roofTile, roughness: 0.85, metalness: 0.02 });
-    this.std('roof_metal', { map: TEX.roofMetal, roughness: 0.5, metalness: 0.5, envMapIntensity: 0.9 });
+    this.std('roof', { map: TEX.concrete, normalMap: TEX.concreteNormal ?? undefined, normalScale: nv(0.8), color: 0x8e8c86, roughness: 0.95, metalness: 0.04 });
+    this.std('roof_tile', { map: TEX.roofTile, normalMap: TEX.roofTileNormal ?? undefined, normalScale: nv(1.2), roughness: 0.82, metalness: 0.02 });
+    this.std('roof_metal', { map: TEX.roofMetal, normalMap: TEX.roofMetalNormal ?? undefined, normalScale: nv(1.1), roughness: 0.5, metalness: 0.5, envMapIntensity: 0.9 });
     this.std('roof_green', { color: 0x4d6b52, roughness: 0.9 });
 
     // --- Facades ---
     for (const [style, info] of Object.entries(FACADE_INFO)) {
       const tex = TEX.facades.get(info.texture)!;
+      const ns = info.texture.startsWith('brick') || info.texture === 'brownstone' || info.texture === 'deco_stone' ? 0.95
+        : info.texture.startsWith('glass') ? 0.5 : info.texture === 'metal' ? 0.85 : info.texture === 'house_siding' ? 0.7 : 0.6;
       const mat = new THREE.MeshStandardMaterial({
         map: tex.map,
+        normalMap: tex.normal,
+        normalScale: new THREE.Vector2(ns, ns),
         emissiveMap: tex.emissive,
         emissive: new THREE.Color(0xffffff),
         emissiveIntensity: 0,
         roughness: info.rough,
         metalness: info.metal,
-        envMapIntensity: info.metal > 0.3 ? 1.25 : 0.5,
+        envMapIntensity: info.metal > 0.3 ? 1.35 : 0.6,
       });
       if (info.tint) {
         const c = new THREE.Color(info.tint);
@@ -118,9 +129,9 @@ export class GameMaterials {
     this.std('black_metal', { color: 0x15181b, metalness: 0.55, roughness: 0.5 });
     this.std('rust_metal', { map: TEX.groundDetail, color: 0x8d5137, roughness: 0.86, metalness: 0.25 });
     this.std('galvanized', { color: 0x8d969a, metalness: 0.7, roughness: 0.42, envMapIntensity: 0.9 });
-    this.std('wood', { map: TEX.groundDetail, color: 0x6a4c35, roughness: 0.86 });
-    this.std('wood_light', { map: TEX.groundDetail, color: 0xb59672, roughness: 0.84 });
-    this.std('wood_dark', { map: TEX.groundDetail, color: 0x463225, roughness: 0.88 });
+    this.std('wood', { map: TEX.wood, normalMap: TEX.woodNormal ?? undefined, normalScale: nv(0.9), color: 0xffffff, roughness: 0.86 });
+    this.std('wood_light', { map: TEX.wood, normalMap: TEX.woodNormal ?? undefined, normalScale: nv(0.9), color: 0xd9c7ad, roughness: 0.84 });
+    this.std('wood_dark', { map: TEX.wood, normalMap: TEX.woodNormal ?? undefined, normalScale: nv(0.9), color: 0x77604d, roughness: 0.88 });
     this.std('barn_red', { color: 0x8f3329, roughness: 0.82 });
     this.std('brick_plain', { color: 0x7d4539, roughness: 0.86 });
     this.std('white_trim', { color: 0xe8e4d8, roughness: 0.72 });
@@ -195,12 +206,12 @@ export class GameMaterials {
     this.collectible = this.std('collectible', { color: 0xff8a2a, emissive: 0xff6a12, emissiveIntensity: 2.0, roughness: 0.35, metalness: 0.3 });
 
     // --- Vehicles ---
-    this.lowPbr = this.std('low_pbr', { vertexColors: true, roughness: 0.48, metalness: 0.32, envMapIntensity: 1.1 });
+    this.lowPbr = this.std('low_pbr', { vertexColors: true, roughness: 0.42, metalness: 0.35, envMapIntensity: 1.25 });
     this.lowGlow = this.basic('low_glow', { vertexColors: true, toneMapped: false });
-    this.tireMat = this.std('tire', { color: 0x0e0f11, roughness: 0.92, metalness: 0.0 });
-    this.rimMat = this.std('rim', { color: 0xc6ccd2, roughness: 0.22, metalness: 0.92, envMapIntensity: 1.2 });
+    this.tireMat = this.std('tire', { color: 0x0e0f11, roughness: 0.95, metalness: 0.0 });
+    this.rimMat = this.std('rim', { color: 0xc6ccd2, roughness: 0.2, metalness: 0.94, envMapIntensity: 1.35 });
     this.carGlass = this.std('car_glass', {
-      color: 0x0d1a22, roughness: 0.06, metalness: 0.82, transparent: true, opacity: 0.78, envMapIntensity: 1.7,
+      color: 0x0a161e, roughness: 0.05, metalness: 0.88, transparent: true, opacity: 0.76, envMapIntensity: 1.9,
     });
     this.chrome = this.std('chrome', { color: 0xd6dbe0, roughness: 0.14, metalness: 0.96, envMapIntensity: 1.4 });
     this.darkTrim = this.std('dark_trim', { color: 0x15171a, roughness: 0.62, metalness: 0.25 });
@@ -228,11 +239,12 @@ export class GameMaterials {
 
   has(key: string): boolean { return !!this.mats[key]; }
 
-  vehiclePaint(hex: string): THREE.MeshStandardMaterial {
+  vehiclePaint(hex: string): THREE.MeshPhysicalMaterial {
     let m = this.paints.get(hex);
     if (!m) {
-      m = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(hex), roughness: 0.27, metalness: 0.55, envMapIntensity: 1.25,
+      m = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(hex), roughness: 0.34, metalness: 0.5, envMapIntensity: 1.35,
+        clearcoat: 1.0, clearcoatRoughness: 0.055,
       });
       this.paints.set(hex, m);
     }

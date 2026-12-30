@@ -10,7 +10,8 @@
     "build:ios": "node scripts/build.mjs --ios",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
-    "preview": "node scripts/serve-dist.mjs"
+    "preview": "node scripts/serve-dist.mjs",
+    "gen:textures": "node scripts/gen-textures.mjs"
   },
   "dependencies": {
     "three": "^0.180.0"

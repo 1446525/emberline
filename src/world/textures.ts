@@ -2,6 +2,8 @@
 // no external texture downloads, no copyrighted assets, small app footprint.
 import * as THREE from 'three';
 import { hash2, hash3, mulberry32, valueNoise, clamp } from '../core/rng';
+import { makeFacade, RECIPES } from './facadeTex';
+import { assetTexture } from './textureAssets';
 
 export interface FacadeInfo {
   texture: FacadeTextureId;
@@ -86,7 +88,7 @@ function heightToNormalTexture(height: HTMLCanvasElement, strength: number): THR
       const dx = (at(x + 1, y) - at(x - 1, y)) * strength;
       const dy = (at(x, y + 1) - at(x, y - 1)) * strength;
       let nx = -dx;
-      let ny = -dy;
+      let ny = dy;
       let nz = 1;
       const len = Math.hypot(nx, ny, nz) || 1;
       nx /= len; ny /= len; nz /= len;
@@ -309,251 +311,6 @@ function createGrassTuftTexture(): THREE.CanvasTexture {
 // Facade textures
 // ---------------------------------------------------------------------------
 
-interface FacadeRecipe {
-  wall: string;
-  wall2: string;
-  trim: string;
-  glass: string;
-  glass2: string;
-  pattern: 'brick' | 'stone' | 'glass' | 'plaster' | 'metal' | 'siding' | 'adobe';
-  padX: number;
-  padTop: number;
-  padBottom: number;
-  warmBias: number;
-}
-
-const RECIPES: Record<FacadeTextureId, FacadeRecipe> = {
-  brick_red: { wall: '#7a3f32', wall2: '#663127', trim: '#c8b99d', glass: '#16242c', glass2: '#324b58', pattern: 'brick', padX: 22, padTop: 22, padBottom: 28, warmBias: 0.35 },
-  brick_dark: { wall: '#493632', wall2: '#3a2925', trim: '#948b7e', glass: '#142027', glass2: '#2a3e4a', pattern: 'brick', padX: 24, padTop: 24, padBottom: 30, warmBias: 0.3 },
-  brownstone: { wall: '#7d5c46', wall2: '#6b4b38', trim: '#c9b497', glass: '#182328', glass2: '#314955', pattern: 'stone', padX: 24, padTop: 18, padBottom: 26, warmBias: 0.45 },
-  deco_stone: { wall: '#b6aa92', wall2: '#9f927a', trim: '#ded3ba', glass: '#1d3038', glass2: '#456371', pattern: 'stone', padX: 30, padTop: 18, padBottom: 20, warmBias: 0.4 },
-  concrete: { wall: '#8a8b86', wall2: '#777873', trim: '#b9b8b0', glass: '#1a2a33', glass2: '#395460', pattern: 'plaster', padX: 26, padTop: 24, padBottom: 28, warmBias: 0.35 },
-  glass_blue: { wall: '#31546a', wall2: '#274659', trim: '#a9c0cf', glass: '#3f7ea0', glass2: '#24526b', pattern: 'glass', padX: 4, padTop: 4, padBottom: 8, warmBias: 0.25 },
-  glass_dark: { wall: '#18262d', wall2: '#111c22', trim: '#7d8e95', glass: '#2f5668', glass2: '#16313f', pattern: 'glass', padX: 4, padTop: 4, padBottom: 8, warmBias: 0.3 },
-  stucco: { wall: '#d5c1a2', wall2: '#c5af8f', trim: '#f1e5d2', glass: '#1d2b32', glass2: '#3e5762', pattern: 'plaster', padX: 26, padTop: 22, padBottom: 30, warmBias: 0.5 },
-  stucco_blue: { wall: '#7ca7b4', wall2: '#6a95a3', trim: '#f0e8d8', glass: '#182a32', glass2: '#33525f', pattern: 'plaster', padX: 26, padTop: 22, padBottom: 30, warmBias: 0.5 },
-  stucco_coral: { wall: '#c98774', wall2: '#b57362', trim: '#f4e8d6', glass: '#19282f', glass2: '#365361', pattern: 'plaster', padX: 26, padTop: 22, padBottom: 30, warmBias: 0.5 },
-  metal: { wall: '#747c80', wall2: '#5f676b', trim: '#9ba3a6', glass: '#142127', glass2: '#2c4049', pattern: 'metal', padX: 34, padTop: 42, padBottom: 46, warmBias: 0.2 },
-  adobe: { wall: '#b78860', wall2: '#a2764f', trim: '#e1c8a6', glass: '#1b262a', glass2: '#3b5258', pattern: 'adobe', padX: 28, padTop: 28, padBottom: 36, warmBias: 0.45 },
-  house_siding: { wall: '#e5e2d8', wall2: '#d6d3c8', trim: '#f7f4ea', glass: '#1a2830', glass2: '#3e5a68', pattern: 'siding', padX: 30, padTop: 22, padBottom: 30, warmBias: 0.65 },
-};
-
-function makeFacade(style: FacadeTextureId): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
-  const r = RECIPES[style];
-  const S = 512;
-  const cell = 128;
-  const c = makeCanvas(S, S);
-  const ctx = c.getContext('2d')!;
-  const e = makeCanvas(S, S);
-  const ectx = e.getContext('2d')!;
-  ctx.fillStyle = r.wall; ctx.fillRect(0, 0, S, S);
-  ectx.fillStyle = '#000'; ectx.fillRect(0, 0, S, S);
-  const seed = style.split('').reduce((s, ch) => s + ch.charCodeAt(0), 0);
-
-  // Wall pattern
-  if (r.pattern === 'brick') {
-    const rnd = mulberry32(seed);
-    for (let y = 0; y < S; y += 10) {
-      for (let x = -20; x < S; x += 28) {
-        const ox = (Math.floor(y / 10) % 2) * 14;
-        const shade = rnd();
-        ctx.fillStyle = shade > 0.66 ? r.wall : shade > 0.33 ? r.wall2 : 'rgba(255,210,180,0.07)';
-        ctx.fillRect(x + ox + 1, y + 1, 25, 8);
-      }
-    }
-    ctx.fillStyle = 'rgba(205,190,170,0.2)';
-    for (let y = 0; y < S; y += 10) ctx.fillRect(0, y, S, 1);
-  } else if (r.pattern === 'stone') {
-    const rnd = mulberry32(seed + 3);
-    for (let y = 0; y < S; y += 32) {
-      for (let x = 0; x < S; x += 64) {
-        ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,240,220,0.08)' : 'rgba(30,22,14,0.09)';
-        ctx.fillRect(x + ((Math.floor(y / 32) % 2) * 32), y, 64, 32);
-      }
-      ctx.fillStyle = 'rgba(35,28,20,0.22)';
-      ctx.fillRect(0, y, S, 2);
-    }
-    for (let x = 0; x < S; x += 64) {
-      ctx.fillStyle = 'rgba(35,28,20,0.18)';
-      ctx.fillRect(x, 0, 2, S);
-    }
-    // Art-deco vertical piers
-    if (style === 'deco_stone' || style === 'brownstone') {
-      for (let k = 0; k < 4; k++) {
-        ctx.fillStyle = r.trim;
-        ctx.globalAlpha = 0.55;
-        ctx.fillRect(k * cell - 3, 0, 8, S);
-        ctx.fillRect(k * cell + cell - 5, 0, 8, S);
-        ctx.globalAlpha = 1;
-      }
-    }
-  } else if (r.pattern === 'glass') {
-    // Subtle sky reflection bands across the curtain wall.
-    for (let k = 0; k < 6; k++) {
-      const g = ctx.createLinearGradient(0, k * 100, S, k * 100 + 140);
-      g.addColorStop(0, 'rgba(255,255,255,0.0)');
-      g.addColorStop(0.45, 'rgba(190,225,255,0.09)');
-      g.addColorStop(0.55, 'rgba(255,255,255,0.02)');
-      g.addColorStop(1, 'rgba(0,0,0,0.0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, k * 92, S, 70);
-    }
-  } else if (r.pattern === 'plaster') {
-    const rnd = mulberry32(seed + 9);
-    for (let i = 0; i < 150; i++) {
-      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,250,240,0.045)' : 'rgba(30,25,20,0.05)';
-      ctx.fillRect(rnd() * S, rnd() * S, 20 + rnd() * 60, 8 + rnd() * 30);
-    }
-  } else if (r.pattern === 'metal') {
-    for (let x = 0; x < S; x += 8) {
-      ctx.fillStyle = x % 16 === 0 ? 'rgba(255,255,255,0.11)' : 'rgba(0,0,0,0.18)';
-      ctx.fillRect(x, 0, 3, S);
-    }
-    ctx.fillStyle = 'rgba(0,0,0,0.22)';
-    for (let y = 0; y < S; y += 128) ctx.fillRect(0, y + 86, S, 3);
-    speckle(ctx, S, S, 600, ['rgba(140,75,35,0.3)', 'rgba(30,35,40,0.25)', 'rgba(220,220,220,0.12)'], seed + 4, 2, 9);
-  } else if (r.pattern === 'siding') {
-    for (let y = 0; y < S; y += 9) {
-      ctx.fillStyle = 'rgba(40,40,40,0.18)';
-      ctx.fillRect(0, y, S, 1.5);
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      ctx.fillRect(0, y + 1.5, S, 2);
-    }
-  } else if (r.pattern === 'adobe') {
-    const rnd = mulberry32(seed + 7);
-    for (let i = 0; i < 90; i++) {
-      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,230,200,0.06)' : 'rgba(70,40,20,0.07)';
-      ctx.beginPath();
-      ctx.ellipse(rnd() * S, rnd() * S, 20 + rnd() * 60, 8 + rnd() * 24, rnd() * 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Floor bands
-  if (r.pattern !== 'glass' && r.pattern !== 'siding') {
-    ctx.fillStyle = 'rgba(20,15,10,0.16)';
-    for (let row = 0; row < 4; row++) ctx.fillRect(0, row * cell + cell - 5, S, 5);
-  }
-
-  // Windows + emissive windows
-  for (let row = 0; row < 4; row++) {
-    for (let col = 0; col < 4; col++) {
-      const x0 = col * cell + r.padX;
-      const y0 = row * cell + r.padTop;
-      const w = cell - r.padX * 2;
-      const h = cell - r.padTop - r.padBottom;
-      const coreW = r.pattern === 'glass' ? 4 : 3;
-      const coreH = r.pattern === 'glass' ? 2 : 2;
-      const ww = (w - coreW * (r.pattern === 'glass' ? 1 : 1)) / (r.pattern === 'glass' ? 2 : 2);
-      const wh = (h - coreH) / (r.pattern === 'glass' ? 2 : 1.0);
-      const cols = r.pattern === 'glass' ? 2 : 2;
-      const rows = r.pattern === 'glass' ? 2 : 1;
-      const glassGrad = ctx.createLinearGradient(x0, y0, x0 + w, y0 + h);
-      glassGrad.addColorStop(0, r.glass2);
-      glassGrad.addColorStop(0.45, r.glass);
-      glassGrad.addColorStop(1, r.glass2);
-
-      // Frame / sill
-      if (r.pattern !== 'glass') {
-        ctx.fillStyle = r.trim;
-        ctx.fillRect(x0 - 4, y0 - 4, w + 8, 4);
-        ctx.fillRect(x0 - 4, y0 + h, w + 8, 5);
-        ctx.fillRect(x0 - 4, y0, 4, h);
-        ctx.fillRect(x0 + w, y0, 4, h);
-      }
-      const litRoll = hash3(seed, row, col, 71);
-      const litChance = r.pattern === 'metal' ? 0.18 : r.pattern === 'adobe' ? 0.28 : 0.5;
-      const lit = litRoll < litChance;
-      const warm = hash3(seed + 9, row, col, 74) < (r.warmBias + 0.25);
-      const offLevel = hash3(seed + 11, row, col, 75);
-      const litColor = warm ? '#ffd58a' : '#bfe0ff';
-
-      for (let pr = 0; pr < rows; pr++) {
-        for (let pc = 0; pc < cols; pc++) {
-          const gx = x0 + 3 + pc * (ww + 1);
-          const gy = y0 + 2 + pr * (wh + 1);
-          const gw = cols === 2 ? ww - 1 : w;
-          const gh = rows === 2 ? wh - 1 : h - 4;
-          ctx.fillStyle = glassGrad;
-          ctx.fillRect(gx, gy, gw, gh);
-          // Interior details: blinds / curtain
-          const blind = hash3(seed + 17, row * 4 + pr, col * 4 + pc, 76);
-          if (blind > 0.55) {
-            ctx.fillStyle = 'rgba(230,220,200,0.16)';
-            ctx.fillRect(gx, gy, gw, gh * (0.25 + blind * 0.35));
-          }
-          if (blind < 0.3) {
-            ctx.fillStyle = 'rgba(10,10,12,0.3)';
-            ctx.fillRect(gx + gw * 0.62, gy, gw * 0.38, gh);
-          }
-          if (r.pattern === 'glass' && pc === 0 && pr === 0) {
-            ctx.fillStyle = 'rgba(255,255,255,0.08)';
-            ctx.beginPath();
-            ctx.moveTo(gx + gw * 0.12, gy); ctx.lineTo(gx + gw * 0.42, gy); ctx.lineTo(gx + gw * 0.12, gy + gh); ctx.lineTo(gx, gy + gh); ctx.lineTo(gx, gy + gh * 0.3);
-            ctx.closePath(); ctx.fill();
-          }
-          if (lit) {
-            const alpha = 0.42 + offLevel * 0.5;
-            ectx.globalAlpha = alpha;
-            ectx.fillStyle = litColor;
-            ectx.fillRect(gx, gy, gw, gh);
-            // Curtain/blind silhouettes in the emissive map
-            ectx.globalAlpha = alpha * 0.55;
-            ectx.fillStyle = '#1b130b';
-            if (blind > 0.5) ectx.fillRect(gx, gy, gw, gh * 0.24);
-            if (blind < 0.34) ectx.fillRect(gx + gw * 0.64, gy, gw * 0.36, gh);
-            // Lamp hotspot
-            ectx.globalAlpha = alpha * 0.7;
-            ectx.fillStyle = warm ? '#fff1c9' : '#eef7ff';
-            ectx.beginPath();
-            ectx.ellipse(gx + gw * (0.25 + blind * 0.5), gy + gh * 0.42, gw * 0.12, gh * 0.2, 0, 0, Math.PI * 2);
-            ectx.fill();
-            ectx.globalAlpha = 1;
-            // Slight reflected glow on the color map too.
-            ctx.fillStyle = warm ? 'rgba(255,205,130,0.13)' : 'rgba(180,220,255,0.11)';
-            ctx.fillRect(gx, gy, gw, gh);
-          }
-        }
-      }
-      if (r.pattern === 'glass') {
-        ctx.fillStyle = r.trim;
-        ctx.fillRect(x0 + w / 2 - 1, y0, 2, h);
-        ctx.fillRect(x0, y0 + h / 2 - 1, w, 2);
-      } else {
-        // Centre mullion for domestic windows
-        ctx.fillStyle = r.trim;
-        ctx.globalAlpha = r.pattern === 'metal' || r.pattern === 'siding' ? 0.85 : 0;
-        ctx.fillRect(x0 + w / 2 - 1.5, y0, 3, h);
-        ctx.fillRect(x0, y0 + h * 0.48, w, 3);
-        ctx.globalAlpha = 1;
-        if (r.pattern === 'adobe') {
-          // Wooden lintel beams
-          ctx.fillStyle = '#5d4028';
-          ctx.fillRect(x0 - 12, y0 - 9, w + 24, 4);
-          ctx.fillRect(x0 - 8, y0 - 5, 5, 5);
-          ctx.fillRect(x0 + w + 3, y0 - 5, 5, 5);
-        }
-        if (r.pattern === 'siding') {
-          ctx.fillStyle = r.trim;
-          ctx.fillRect(x0 - 5, y0 + h, w + 10, 6);
-          ctx.fillRect(x0 - 5, y0 - 4, w + 10, 4);
-        }
-      }
-    }
-  }
-
-  // Ground grime / weathering gradient (kept subtle so the texture tiles on tall towers).
-  const grime = ctx.createLinearGradient(0, S - 90, 0, S);
-  grime.addColorStop(0, 'rgba(0,0,0,0)');
-  grime.addColorStop(1, 'rgba(0,0,0,0.14)');
-  ctx.fillStyle = grime;
-  ctx.fillRect(0, S - 90, S, 90);
-
-  const map = canvasTex(c, true);
-  const emissive = canvasTex(e, true);
-  return { map, emissive };
-}
-
 function createBillboardTexture(title: string, sub: string, mode: 'sunset' | 'teal' | 'gold' | 'night'): THREE.CanvasTexture {
   const W = 512, H = 256;
   const c = makeCanvas(W, H);
@@ -641,20 +398,29 @@ function createGlowTexture(): THREE.CanvasTexture {
 // ---------------------------------------------------------------------------
 
 export class TextureLibrary {
-  groundDetail!: THREE.CanvasTexture;
-  groundNormal!: THREE.CanvasTexture;
-  asphalt!: THREE.CanvasTexture;
-  asphaltNormal!: THREE.CanvasTexture;
-  sidewalk!: THREE.CanvasTexture;
-  sidewalkNormal!: THREE.CanvasTexture;
-  roofFlat!: THREE.CanvasTexture;
-  roofTile!: THREE.CanvasTexture;
-  roofMetal!: THREE.CanvasTexture;
+  groundDetail!: THREE.Texture;
+  groundNormal!: THREE.Texture;
+  asphalt!: THREE.Texture;
+  asphaltNormal!: THREE.Texture;
+  asphaltRough: THREE.Texture | null = null;
+  sidewalk!: THREE.Texture;
+  sidewalkNormal!: THREE.Texture;
+  roofFlat!: THREE.Texture;
+  roofTile!: THREE.Texture;
+  roofTileNormal: THREE.Texture | null = null;
+  roofMetal!: THREE.Texture;
+  roofMetalNormal: THREE.Texture | null = null;
+  concrete!: THREE.Texture;
+  concreteNormal: THREE.Texture | null = null;
+  brick!: THREE.Texture;
+  brickNormal: THREE.Texture | null = null;
+  wood!: THREE.Texture;
+  woodNormal: THREE.Texture | null = null;
   field!: THREE.CanvasTexture;
   grassTuft!: THREE.CanvasTexture;
   roadNormal!: THREE.CanvasTexture;
   glow!: THREE.CanvasTexture;
-  facades = new Map<FacadeTextureId, { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture }>();
+  facades = new Map<FacadeTextureId, { map: THREE.Texture; emissive: THREE.Texture; normal: THREE.Texture }>();
   private signCache = new Map<string, THREE.CanvasTexture>();
   private billboardCache = new Map<string, THREE.CanvasTexture>();
   private ready = false;
@@ -662,18 +428,33 @@ export class TextureLibrary {
   init(anisotropy: number): void {
     if (this.ready) return;
     this.ready = true;
+    // Bundled PNG textures (public/textures) are preferred; procedural canvas versions are the fallback.
     const g = createGroundDetail();
-    this.groundDetail = g.map; this.groundNormal = g.normalMap;
+    this.groundDetail = assetTexture('ground_albedo') ?? g.map;
+    this.groundNormal = assetTexture('ground_normal') ?? g.normalMap;
     const a = createAsphalt();
-    this.asphalt = a.map; this.asphaltNormal = a.normalMap;
-    const s = createSidewalk();
-    this.sidewalk = s.map; this.sidewalkNormal = s.normalMap;
+    this.asphalt = assetTexture('asphalt_albedo') ?? a.map;
+    this.asphaltNormal = assetTexture('asphalt_normal') ?? a.normalMap;
+    this.asphaltRough = assetTexture('asphalt_rough');
+    const sd = createSidewalk();
+    this.sidewalk = assetTexture('sidewalk_albedo') ?? sd.map;
+    this.sidewalkNormal = assetTexture('sidewalk_normal') ?? sd.normalMap;
     const r = createRoofs();
-    this.roofFlat = r.flat; this.roofTile = r.tile; this.roofMetal = r.metal;
+    this.roofFlat = r.flat;
+    this.roofTile = assetTexture('rooftile_albedo') ?? r.tile;
+    this.roofTileNormal = assetTexture('rooftile_normal');
+    this.roofMetal = assetTexture('roofmetal_albedo') ?? r.metal;
+    this.roofMetalNormal = assetTexture('roofmetal_normal');
+    this.concrete = assetTexture('concrete_albedo') ?? g.map;
+    this.concreteNormal = assetTexture('concrete_normal');
+    this.brick = assetTexture('brick_albedo') ?? r.tile;
+    this.brickNormal = assetTexture('brick_normal');
+    this.wood = assetTexture('wood_albedo') ?? g.map;
+    this.woodNormal = assetTexture('wood_normal');
     this.field = createFieldTexture();
     this.grassTuft = createGrassTuftTexture();
     this.glow = createGlowTexture();
-    this.roadNormal = makeNoiseHeight(128, 5, 888, 3) ? heightToNormalTexture(makeNoiseHeight(128, 5, 888, 3), 1.2) : a.normalMap;
+    this.roadNormal = heightToNormalTexture(makeNoiseHeight(128, 5, 888, 3), 1.2);
     for (const key of Object.keys(RECIPES) as FacadeTextureId[]) {
       this.facades.set(key, makeFacade(key));
     }
@@ -682,12 +463,18 @@ export class TextureLibrary {
 
   setAnisotropy(a: number): void {
     const aniso = Math.max(1, Math.min(16, a));
-    for (const t of [this.groundDetail, this.groundNormal, this.asphalt, this.asphaltNormal, this.sidewalk, this.sidewalkNormal, this.roofFlat, this.roofTile, this.roofMetal, this.field, this.roadNormal]) {
+    const list: Array<THREE.Texture | null> = [
+      this.groundDetail, this.groundNormal, this.asphalt, this.asphaltNormal, this.asphaltRough,
+      this.sidewalk, this.sidewalkNormal, this.roofFlat, this.roofTile, this.roofTileNormal,
+      this.roofMetal, this.roofMetalNormal, this.concrete, this.concreteNormal, this.brick, this.brickNormal,
+      this.wood, this.woodNormal, this.field, this.roadNormal,
+    ];
+    for (const t of list) {
       if (t) { t.anisotropy = aniso; t.needsUpdate = true; }
     }
     for (const f of this.facades.values()) {
-      f.map.anisotropy = aniso; f.emissive.anisotropy = aniso;
-      f.map.needsUpdate = true; f.emissive.needsUpdate = true;
+      f.map.anisotropy = aniso; f.emissive.anisotropy = aniso; f.normal.anisotropy = aniso;
+      f.map.needsUpdate = true; f.emissive.needsUpdate = true; f.normal.needsUpdate = true;
     }
   }
 
