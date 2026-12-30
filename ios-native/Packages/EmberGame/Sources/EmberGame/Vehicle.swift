@@ -200,42 +200,69 @@ public enum VehiclePhysics {
         v.impact = max(0, v.impact - dt * 2.5)
     }
 
-    /// Simple two-circle vehicle-vs-vehicle separation so parked cars can be nudged.
+    /// Vehicle-vs-vehicle collision: each body is the same row of circles used against walls
+    /// (three for cars, one for motorcycles), so two cars only touch when their bodies really
+    /// overlap. Cars parked side by side do not push each other. The driven car bounces back and
+    /// loses health on a hard hit; parked cars are nudged aside and stay at rest.
     public static func resolveVehicleCollisions(_ vehicles: inout [VehicleEntity], playerIndex: Int?) {
         let n = vehicles.count
         guard n > 1 else { return }
         for i in 0..<n {
             for j in (i + 1)..<n {
                 let a = vehicles[i], b = vehicles[j]
-                let reach = (a.spec.length + b.spec.length) * 0.5 + 0.6
+                let reach = (a.spec.length + b.spec.length) * 0.5 + 1.0
                 let dx = b.x - a.x, dz = b.z - a.z
                 if abs(dx) > reach || abs(dz) > reach { continue }
-                let d2 = dx * dx + dz * dz
-                let minD = reach * 0.62
-                if d2 > minD * minD || d2 < 1e-6 { continue }
-                let d = d2.squareRoot()
-                let nx = dx / d, nz = dz / d
-                let overlap = (minD - d) * 0.5
-                let aDriven = i == playerIndex, bDriven = j == playerIndex
-                if aDriven {
-                    vehicles[j].x += nx * overlap * 1.6
-                    vehicles[j].z += nz * overlap * 1.6
-                    vehicles[i].x -= nx * overlap * 0.4
-                    vehicles[i].z -= nz * overlap * 0.4
-                    let bv = vehicles[j]
-                    vehicles[j].vx += nx * a.speed * 0.25 + (a.x - b.x) * 0
-                    vehicles[j].vz += nz * a.speed * 0.25
-                    _ = bv
-                } else if bDriven {
-                    vehicles[i].x -= nx * overlap * 1.6
-                    vehicles[i].z -= nz * overlap * 1.6
-                    vehicles[j].x += nx * overlap * 0.4
-                    vehicles[j].z += nz * overlap * 0.4
-                } else {
-                    vehicles[i].x -= nx * overlap
-                    vehicles[i].z -= nz * overlap
-                    vehicles[j].x += nx * overlap
-                    vehicles[j].z += nz * overlap
+                if dx * dx + dz * dz > reach * reach { continue }
+                // Deepest overlap between a circle of car i and a circle of car j.
+                var bestOverlap: Float = 0
+                var nx: Float = 0, nz: Float = 0
+                for pa in a.bodyCircles() {
+                    for pb in b.bodyCircles() {
+                        let ddx = pb.x - pa.x, ddz = pb.z - pa.z
+                        let d = (ddx * ddx + ddz * ddz).squareRoot()
+                        let overlap = pa.r + pb.r - d
+                        guard overlap > bestOverlap else { continue }
+                        bestOverlap = overlap
+                        if d > 0.001 {
+                            nx = ddx / d; nz = ddz / d
+                        } else {
+                            let l = max(0.001, (dx * dx + dz * dz).squareRoot())
+                            nx = dx / l; nz = dz / l
+                        }
+                    }
+                }
+                guard bestOverlap > 0 else { continue }
+                // Separate the bodies in proportion to their mass.
+                let ma = max(1, a.spec.mass), mb = max(1, b.spec.mass)
+                let wa = mb / (ma + mb), wb = ma / (ma + mb)
+                let push = min(bestOverlap, 1.5)
+                vehicles[i].x -= nx * push * wa
+                vehicles[i].z -= nz * push * wa
+                vehicles[j].x += nx * push * wb
+                vehicles[j].z += nz * push * wb
+                // Velocity impulse along the contact normal, only when the cars move toward each other.
+                let rel = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz
+                guard rel < 0 else { continue }
+                let e: Float = 0.22
+                let imp = -(1 + e) * rel / (1 / ma + 1 / mb)
+                var avx = a.vx - (imp / ma) * nx, avz = a.vz - (imp / ma) * nz
+                var bvx = b.vx + (imp / mb) * nx, bvz = b.vz + (imp / mb) * nz
+                // Parked cars do not roll in this build: only the driven car keeps the new velocity.
+                if i != playerIndex { avx = 0; avz = 0 }
+                if j != playerIndex { bvx = 0; bvz = 0 }
+                vehicles[i].vx = avx; vehicles[i].vz = avz
+                vehicles[j].vx = bvx; vehicles[j].vz = bvz
+                vehicles[i].speed = avx * fsin(vehicles[i].heading) + avz * fcos(vehicles[i].heading)
+                vehicles[j].speed = bvx * fsin(vehicles[j].heading) + bvz * fcos(vehicles[j].heading)
+                let strength = -rel
+                if strength > 4 {
+                    let dmg = min(60, (strength - 4) * 1.15)
+                    let impact = min(1, strength / 14)
+                    vehicles[i].health = max(0, vehicles[i].health - (dmg * wa * 0.5 + dmg * 0.25))
+                    vehicles[j].health = max(0, vehicles[j].health - (dmg * wb * 0.5 + dmg * 0.25))
+                    vehicles[i].impact = max(vehicles[i].impact, impact)
+                    vehicles[j].impact = max(vehicles[j].impact, impact)
                 }
             }
         }
