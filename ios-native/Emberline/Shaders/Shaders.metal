@@ -28,6 +28,11 @@ struct PostUniforms {
     float4 params2;        // x = threshold, y = knee, z = aspect, w = vignette
 };
 
+struct ReflectionUniforms {
+    float4 params;         // x = intensity, y = max distance, z = thickness base, w = thickness growth
+    float4 screen;         // x = reflection target width, y = height, z = far plane, w = max steps
+};
+
 struct SceneVertex {
     float3 position [[attribute(0)]];
     float3 normal   [[attribute(1)]];
@@ -45,6 +50,29 @@ struct SceneInOut {
 };
 
 constant float PI = 3.14159265359;
+
+// Scene pass writes two targets: HDR colour (alpha = reflectivity weight) and the G-buffer
+// (rg = octahedral world normal in [0, 1], b = roughness, a = linear view depth / far plane).
+struct SceneOut {
+    float4 color [[color(0)]];
+    float4 gbuffer [[color(1)]];
+};
+
+static inline float2 ember_oct_encode(float3 n) {
+    float l = abs(n.x) + abs(n.y) + abs(n.z);
+    n = l > 1e-6 ? n / l : float3(0.0, 0.0, 1.0);
+    float2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return e * 0.5 + 0.5;
+}
+
+static inline float3 ember_oct_decode(float2 e) {
+    e = e * 2.0 - 1.0;
+    float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) {
+        n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    }
+    return normalize(n);
+}
 
 // ===== Scene =====
 
@@ -91,9 +119,10 @@ static inline float ember_ggx(float ndh, float ndv, float ndl, float roughness) 
     return D * gv * gl;
 }
 
-fragment float4 ember_scene_fragment(SceneInOut in [[stage_in]],
+fragment SceneOut ember_scene_fragment(SceneInOut in [[stage_in]],
                                      constant FrameUniforms &frame [[buffer(1)]],
                                      constant DrawUniforms &draw [[buffer(2)]],
+                                     constant ReflectionUniforms &refl [[buffer(3)]],
                                      texture2d<float> albedoTex [[texture(0)]],
                                      texture2d<float> normalTex [[texture(1)]],
                                      texture2d<float> emissiveTex [[texture(2)]],
@@ -134,7 +163,13 @@ fragment float4 ember_scene_fragment(SceneInOut in [[stage_in]],
     float3 R = reflect(-V, N);
     float fres = pow(1.0 - ndv, 5.0);
     float3 env = mix(frame.groundColor.rgb, frame.skyColor.rgb * 1.35, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
-    float3 ambientSpec = env * F * (1.0 - roughness * 0.85) * (0.35 + 0.65 * fres);
+    float specWeight = (1.0 - roughness * 0.85) * (0.35 + 0.65 * fres);
+    float3 Fv = F0 + (1.0 - F0) * fres;
+    // Reflectivity weight handed to the reflection pass (alpha of the HDR colour target).
+    float reflAmount = clamp(dot(Fv, float3(0.2126, 0.7152, 0.0722)) * specWeight, 0.0, 0.95);
+    // Only a part of the environment reflection is added here; ember_ssr_fragment adds the
+    // rest from the traced ray (or the same environment on a miss).
+    float3 ambientSpec = env * F * specWeight * 0.30;
     float3 color = direct + kD * albedo * ambient + ambientSpec;
 
     // Rim light from the sun to lift silhouettes.
@@ -148,7 +183,12 @@ fragment float4 ember_scene_fragment(SceneInOut in [[stage_in]],
     float fog = 1.0 - exp(-fd * fd);
     color = mix(color, frame.fogColor.rgb * 1.05, clamp(fog, 0.0, 0.85));
 
-    return float4(max(color, 0.0), 1.0);
+    float farPlane = max(refl.screen.z, 1.0);
+    float viewZ = dot(in.worldPos - frame.cameraPos.xyz, frame.cameraForward.xyz);
+    SceneOut out;
+    out.color = float4(max(color, 0.0), reflAmount);
+    out.gbuffer = float4(ember_oct_encode(N), roughness, clamp(viewZ / farPlane, 0.0, 1.0));
+    return out;
 }
 
 // ===== Shadow =====
@@ -200,7 +240,7 @@ static inline float ember_fbm(float2 p) {
     return v;
 }
 
-fragment float4 ember_sky_fragment(SkyOut in [[stage_in]],
+fragment SceneOut ember_sky_fragment(SkyOut in [[stage_in]],
                                    constant FrameUniforms &frame [[buffer(1)]]) {
     float3 dir = normalize(frame.cameraForward.xyz
         + frame.cameraRight.xyz * (in.ndc.x * frame.cameraRight.w)
@@ -237,7 +277,10 @@ fragment float4 ember_sky_fragment(SkyOut in [[stage_in]],
         float tw = 0.5 + 0.5 * sin(frame.cameraPos.w * 3.0 + st * 40.0);
         color += float3(0.9, 0.92, 1.0) * step(0.9965, st) * tw * smoothstep(0.35, 0.8, dir.y) * 0.9;
     }
-    return float4(max(color, 0.0), 1.0);
+    SceneOut out;
+    out.color = float4(max(color, 0.0), 0.0);            // no reflectivity: the sky is not a reflector
+    out.gbuffer = float4(0.5, 0.5, 0.0, 1.0);            // normal +Z, roughness 0, depth = far plane
+    return out;
 }
 
 // ===== Post-processing =====
@@ -288,6 +331,118 @@ fragment float4 ember_bloom_blur(PostOut in [[stage_in]],
     return float4(sum, 1.0);
 }
 
+// ===== Ray-traced reflections =====
+
+// One reflection ray per pixel (at half resolution) marched in world space against the linear
+// view depth in the G-buffer (alpha), coloured from the resolved HDR scene. Rays that miss or
+// leave the screen fall back to the same sky / ground environment the scene shader uses.
+// The output is the reflection contribution only (already weighted and fogged); the composite
+// pass adds it to the scene colour. EmberCore/Reflections.swift mirrors this march for tests.
+fragment float4 ember_ssr_fragment(PostOut in [[stage_in]],
+                                   constant FrameUniforms &frame [[buffer(1)]],
+                                   constant ReflectionUniforms &refl [[buffer(2)]],
+                                   texture2d<float> sceneTex [[texture(0)]],
+                                   texture2d<float> gbufferTex [[texture(1)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float4 scene = sceneTex.sample(s, in.uv);
+    float weight = scene.a;
+    float4 gb = gbufferTex.sample(s, in.uv);
+    float farPlane = max(refl.screen.z, 1.0);
+    float depth = gb.a;
+    if (weight < 0.015 || depth > 0.999) { return float4(0.0, 0.0, 0.0, 1.0); }
+
+    float3 eye = frame.cameraPos.xyz;
+    float3 fwd = normalize(frame.cameraForward.xyz);
+    float3 right = normalize(frame.cameraRight.xyz);
+    float3 up = normalize(frame.cameraUp.xyz);
+    float2 ndc = float2(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    float3 dir = fwd + right * (ndc.x * frame.cameraForward.w) + up * (ndc.y * frame.cameraRight.w);
+    float viewZ = depth * farPlane;
+    float3 worldPos = eye + dir * viewZ;
+    float3 N = ember_oct_decode(gb.rg);
+    float roughness = clamp(gb.b, 0.04, 1.0);
+    float3 V = normalize(eye - worldPos);
+    float3 R = normalize(reflect(-V, N));
+
+    // Interleaved gradient noise jitters the first step so the march does not band.
+    float2 pix = in.uv * refl.screen.xy;
+    float jitter = fract(52.9829189 * fract(dot(pix, float2(0.06711056, 0.00583715))));
+    float3 origin = worldPos + N * (0.04 + viewZ * 0.0015);
+    float dirViewZ = dot(R, fwd);
+    float originViewZ = dot(origin - eye, fwd);
+    float maxDistance = refl.params.y;
+    float thicknessBase = refl.params.z;
+    float thicknessScale = refl.params.w;
+    int maxSteps = int(max(refl.screen.w, 1.0));
+    float t = 0.10 * (0.5 + jitter);
+    float tPrev = 0.0;
+    float prevDelta = -1.0;
+    bool hit = false;
+    float hitMix = 0.0;
+    float3 hitColor = float3(0.0);
+    for (int i = 0; i < maxSteps; i++) {
+        if (t > maxDistance) { break; }
+        float3 pos = origin + R * t;
+        float rayZ = originViewZ + dirViewZ * t;
+        if (rayZ <= 0.05) { break; }
+        float4 clip = frame.viewProjection * float4(pos, 1.0);
+        if (clip.w <= 0.001) { break; }
+        float2 ndcS = clip.xy / clip.w;
+        float2 uvS = float2(ndcS.x * 0.5 + 0.5, 0.5 - ndcS.y * 0.5);
+        if (uvS.x < 0.0 || uvS.x > 1.0 || uvS.y < 0.0 || uvS.y > 1.0) { break; }
+        float4 gbs = gbufferTex.sample(s, uvS);
+        float delta = rayZ - gbs.a * farPlane;
+        float thickness = thicknessBase + thicknessScale * rayZ;
+        // A hit is a crossing: the ray was in front of the scene at the previous step and is
+        // behind it now (within the thickness), on a front face.
+        if (delta > 0.0 && delta <= thickness && prevDelta <= 0.0) {
+            float3 hitN = ember_oct_decode(gbs.rg);
+            // Front faces only: a surface facing away from the ray cannot reflect it.
+            if (dot(hitN, R) < 0.0) {
+                // Bisect between the previous step and this one for a clean hit point.
+                float a = tPrev;
+                float b = t;
+                for (int k = 0; k < 4; k++) {
+                    float m = 0.5 * (a + b);
+                    float3 pm = origin + R * m;
+                    float4 cm = frame.viewProjection * float4(pm, 1.0);
+                    if (cm.w <= 0.001) { break; }
+                    float2 uvM = float2(cm.x / cm.w * 0.5 + 0.5, 0.5 - cm.y / cm.w * 0.5);
+                    float zM = originViewZ + dirViewZ * m;
+                    float dM = zM - gbufferTex.sample(s, uvM).a * farPlane;
+                    if (dM > 0.0) { b = m; } else { a = m; }
+                }
+                float3 hp = origin + R * b;
+                float4 hc = frame.viewProjection * float4(hp, 1.0);
+                float2 hitUV = float2(hc.x / hc.w * 0.5 + 0.5, 0.5 - hc.y / hc.w * 0.5);
+                hitUV = clamp(hitUV, 0.0, 1.0);
+                float2 edge = smoothstep(float2(0.0), float2(0.06), hitUV) * smoothstep(float2(0.0), float2(0.06), 1.0 - hitUV);
+                float distFade = 1.0 - smoothstep(maxDistance * 0.65, maxDistance, b);
+                hitMix = clamp(edge.x * edge.y, 0.0, 1.0) * distFade;
+                hitColor = sceneTex.sample(s, hitUV).rgb;
+                hit = true;
+                break;
+            }
+        }
+        prevDelta = delta;
+        tPrev = t;
+        t += max(0.06, 0.08 + t * 0.16);
+    }
+
+    // Environment fallback: the sky / ground gradient plus a sun highlight on the reflection ray.
+    float3 env = mix(frame.groundColor.rgb, frame.skyColor.rgb * 1.35, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+    float3 L = normalize(frame.sunDir.xyz);
+    float sdot = max(dot(R, L), 0.0);
+    env += frame.sunColor.rgb * frame.sunDir.w * pow(sdot, mix(180.0, 6.0, roughness)) * (1.0 - roughness * 0.7);
+    float3 reflColor = env;
+    if (hit) { reflColor = mix(env, hitColor, hitMix); }
+    // Same fog as the scene pass, applied to the reflection itself (the base colour is already fogged).
+    float fd = frame.fogColor.w * viewZ;
+    float fog = clamp(1.0 - exp(-fd * fd), 0.0, 0.85);
+    reflColor *= (1.0 - fog * 0.85);
+    return float4(max(reflColor * weight * refl.params.x, 0.0), 1.0);
+}
+
 static inline float3 ember_aces(float3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
@@ -296,9 +451,10 @@ static inline float3 ember_aces(float3 x) {
 fragment float4 ember_bloom_composite(PostOut in [[stage_in]],
                                       constant PostUniforms &post [[buffer(1)]],
                                       texture2d<float> sceneTex [[texture(0)]],
-                                      texture2d<float> bloomTex [[texture(1)]]) {
+                                      texture2d<float> bloomTex [[texture(1)]],
+                                      texture2d<float> reflTex [[texture(2)]]) {
     constexpr sampler s(address::clamp_to_edge, filter::linear);
-    float3 scene = sceneTex.sample(s, in.uv).rgb;
+    float3 scene = sceneTex.sample(s, in.uv).rgb + reflTex.sample(s, in.uv).rgb;
     float3 bloom = bloomTex.sample(s, in.uv).rgb;
     float3 color = scene + bloom * post.params.y;
     color *= post.params.x;

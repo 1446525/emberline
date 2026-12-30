@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-30 — native ray-traced reflections (screen-space ray march)
+
+### Added
+
+- **G-buffer and reflectivity in the scene pass (`Shaders.metal`, `Renderer.swift`):** the scene pass now renders into two targets: the HDR colour (alpha carries the per-pixel reflectivity weight from Fresnel, metallic and roughness) and a G-buffer (`colorAttachments[1]`, octahedral world normal in rg, roughness in b, linear view depth / far plane in a; MSAA with resolve, cleared to normal +Z / depth 1). The sky shader writes both targets (alpha 0, depth 1). The scene shader keeps only 30 % of its fake environment specular so the reflection pass can supply the rest (the same environment on a miss, the traced colour on a hit).
+- **Reflection pass (`ember_ssr_fragment`, `ssrPipeline`):** a half-resolution pass shoots one reflection ray per pixel: it rebuilds the world position and normal from the G-buffer, reflects the view ray, and marches through the depth buffer with 28 exponential steps from 0.1 m to 38 m (thickness 0.18 m + 0.16 per metre of view depth). A hit is a front-face crossing (previous sample in front, current sample behind within the thickness; the ray direction must oppose the hit normal); four bisection steps refine the crossing and the hit colour is read from the resolved HDR scene. Screen-edge and distance fades soften hits; rays that miss, leave the screen or start on the sky fall back to the sky / ground gradient plus a sun highlight on the reflection ray. The same fog as the scene pass is applied to the reflection. A `ReflectionUniforms` struct (intensity, max distance, thickness base / growth, target size, far plane, max steps; 32 bytes) carries the constants; the first step is jittered with interleaved gradient noise.
+- **Composite (`ember_bloom_composite`):** reads the reflection texture (texture index 2) at full resolution and adds it to the scene colour before bloom, exposure, vignette and the ACES tonemap; bloom still reads the resolved scene.
+- **Damp street materials (`CityMeshes.swift`):** lower roughness so the streets reflect: asphalt 0.62 → 0.42, sidewalk 0.82 → 0.68, curb 0.8 → 0.72, plaza 0.84 → 0.72, lane markings 0.65 → 0.5, crosswalks 0.7 → 0.55.
+- **Reference math and tests (`EmberCore` `Reflections.swift`, `ReflectionTests.swift`):** `OctahedralNormal.encode` / `decode`, `ReflectionTrace.reflect`, `.project` and `.trace` (the same constants, step pattern, crossing test and bisection as the shader), `ReflectionHit`. 7 new `EmberCore` tests (22 total): reflection vectors (floor, ceiling, wall, diagonal, grazing), octahedral round trip over 12 directions, screen projection (centre, right, above, behind the camera), a ray hitting a plane in front, an offset wall edge, misses on sky / back faces / negative depth, and stopping off screen or at the maximum distance (with a long-reach hit at 57 m).
+- `Renderer`: `farPlane` (3500) shared by the projection and the reflection constants; targets `GBufferMSAA`, `GBufferResolved` and `Reflections` (half resolution) recreated with the drawable size; `ember_ssr_fragment` added to the pipeline list.
+- `docs/NATIVE_IOS.md`: renderer and layout descriptions, the screen-space limits and test counts updated.
+
+### Verified
+
+- Local `swift test` (Swift 6.0.3, Linux): `EmberCore` 22/22, `EmberWorld` 9/9, `EmberGame` 36/36.
+- `swiftc -parse` accepts `Renderer.swift`, `ShaderTypes.swift` and `CityMeshes.swift`; `ReflectionUniforms` is 32 bytes (two `float4`s) in Swift; a script check found balanced braces, parentheses and brackets in `Shaders.metal` and all ten shader entry point names required by the renderer.
+
+### Not verified / limits
+
+- `Shaders.metal`, `Renderer.swift` and the app were **not compiled for iOS** and not viewed in the Simulator or on a device: there is no Metal compiler in this environment and the macOS CI runners did not start. The shader and the encoder setup were reviewed by hand only; the first build and smoke run must happen on a Mac or on a macOS CI runner.
+- The reflection look (banding, edge fades at silhouettes, reflection strength on paint / glass / wet road) and the frame cost of the extra G-buffer, half-resolution ray march and resolve are unmeasured.
+- Screen-space only: rays cannot see off-screen or occluded geometry and fall back to the sky / ground environment; one bounce, no recursive reflections; half resolution, so reflected edges are softer than the scene. MSAA resolve averages the G-buffer and the reflectivity at silhouettes. Thickness grows with view depth, so reflections of thin objects can sit slightly behind them.
+
 ## 2026-12-30 — native high-poly models (vehicles, characters, weapons)
 
 ### Added

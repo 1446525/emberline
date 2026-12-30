@@ -32,23 +32,24 @@ extension SceneMaterial {
         case .ground:
             return surface("ground", tint: SIMD4<Float>(0.82, 0.86, 0.74, 1), roughness: 0.95)
         case .asphalt:
-            return surface("asphalt", tint: SIMD4<Float>(0.92, 0.92, 0.95, 1), roughness: 0.62)
+            // Damp street: low enough roughness for the reflection pass to show on the road.
+            return surface("asphalt", tint: SIMD4<Float>(0.92, 0.92, 0.95, 1), roughness: 0.42)
         case .sidewalk:
-            return surface("sidewalk", roughness: 0.82)
+            return surface("sidewalk", roughness: 0.68)
         case .curb:
-            return surface("concrete", tint: SIMD4<Float>(0.86, 0.86, 0.84, 1), roughness: 0.8)
+            return surface("concrete", tint: SIMD4<Float>(0.86, 0.86, 0.84, 1), roughness: 0.72)
         case .plaza:
-            return surface("concrete", tint: SIMD4<Float>(0.80, 0.79, 0.76, 1), roughness: 0.84)
+            return surface("concrete", tint: SIMD4<Float>(0.80, 0.79, 0.76, 1), roughness: 0.72)
         case .lawn:
             return surface("ground", tint: SIMD4<Float>(0.52, 0.78, 0.42, 1), roughness: 0.95)
         case .water:
             return solid(0.035, 0.105, 0.15, roughness: 0.07, metallic: 0.35)
         case .markingWhite:
-            return solid(0.86, 0.86, 0.82, roughness: 0.65)
+            return solid(0.86, 0.86, 0.82, roughness: 0.5)
         case .markingYellow:
-            return solid(0.88, 0.62, 0.08, roughness: 0.65)
+            return solid(0.88, 0.62, 0.08, roughness: 0.5)
         case .crosswalk:
-            return solid(0.88, 0.88, 0.84, roughness: 0.7)
+            return solid(0.88, 0.88, 0.84, roughness: 0.55)
         case .roofFlat:
             return surface("concrete", tint: SIMD4<Float>(0.46, 0.47, 0.49, 1), roughness: 0.9)
         case .roofTile:

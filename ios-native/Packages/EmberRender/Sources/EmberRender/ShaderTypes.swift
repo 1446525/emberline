@@ -62,3 +62,18 @@ public struct PostUniforms {
         self.params2 = params2
     }
 }
+
+/// Reflection pass constants (ember_ssr_fragment).
+public struct ReflectionUniforms {
+    /// x = intensity, y = max distance (m), z = thickness base (m), w = thickness growth per metre.
+    public var params: SIMD4<Float> = SIMD4<Float>(1.0, 38, 0.18, 0.16)
+    /// x = reflection target width (px), y = height (px), z = far plane (m), w = max steps.
+    public var screen: SIMD4<Float> = SIMD4<Float>(1, 1, 3500, 28)
+
+    public init() {}
+
+    public init(params: SIMD4<Float>, screen: SIMD4<Float>) {
+        self.params = params
+        self.screen = screen
+    }
+}

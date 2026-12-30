@@ -1,6 +1,8 @@
-// Metal renderer: shadow map pass, HDR scene pass (MSAA into rgba16Float), bloom
-// (bright pass + separable blur) and a composite pass (ACES tonemap, vignette) into
-// the drawable. All work is encoded on the main thread from MTKView's draw callback.
+// Metal renderer: shadow map pass, HDR scene pass (MSAA into rgba16Float, plus a G-buffer
+// target with octahedral normals, roughness and linear depth), a half-resolution reflection
+// pass that marches one reflection ray per pixel, bloom (bright pass + separable blur) and a
+// composite pass (reflections, ACES tonemap, vignette) into the drawable. All work is
+// encoded on the main thread from MTKView's draw callback.
 import Foundation
 import Metal
 import MetalKit
@@ -17,6 +19,7 @@ public enum RendererError: Error {
 
 public final class Renderer {
     public static let shadowSize = 2048
+    public static let farPlane: Float = 3500
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -27,6 +30,7 @@ public final class Renderer {
     private let brightPipeline: MTLRenderPipelineState
     private let blurPipeline: MTLRenderPipelineState
     private let compositePipeline: MTLRenderPipelineState
+    private let ssrPipeline: MTLRenderPipelineState
     private let sceneDepthState: MTLDepthStencilState
     private let skyDepthState: MTLDepthStencilState
     private let shadowDepthState: MTLDepthStencilState
@@ -43,6 +47,9 @@ public final class Renderer {
     private var sceneMSAA: MTLTexture?
     private var sceneResolved: MTLTexture?
     private var depthTarget: MTLTexture?
+    private var gbufferMSAA: MTLTexture?
+    private var gbufferResolved: MTLTexture?
+    private var reflectionTarget: MTLTexture?
     private var bloomA: MTLTexture?
     private var bloomB: MTLTexture?
 
@@ -65,7 +72,8 @@ public final class Renderer {
         self.queue = queue
         guard let library = device.makeDefaultLibrary() else { throw RendererError.noLibrary }
         let names = ["ember_scene_vertex", "ember_scene_fragment", "ember_sky_vertex", "ember_sky_fragment",
-                     "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite"]
+                     "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite",
+                     "ember_ssr_fragment"]
         var functions: [String: MTLFunction] = [:]
         for name in names {
             guard let fn = library.makeFunction(name: name) else { throw RendererError.missingShader(name) }
@@ -97,6 +105,7 @@ public final class Renderer {
         sceneDesc.fragmentFunction = functions["ember_scene_fragment"]
         sceneDesc.vertexDescriptor = vd
         sceneDesc.colorAttachments[0].pixelFormat = hdrFormat
+        sceneDesc.colorAttachments[1].pixelFormat = hdrFormat
         sceneDesc.depthAttachmentPixelFormat = .depth32Float
         sceneDesc.rasterSampleCount = self.samples
         self.scenePipeline = try device.makeRenderPipelineState(descriptor: sceneDesc)
@@ -106,6 +115,7 @@ public final class Renderer {
         skyDesc.vertexFunction = functions["ember_sky_vertex"]
         skyDesc.fragmentFunction = functions["ember_sky_fragment"]
         skyDesc.colorAttachments[0].pixelFormat = hdrFormat
+        skyDesc.colorAttachments[1].pixelFormat = hdrFormat
         skyDesc.depthAttachmentPixelFormat = .depth32Float
         skyDesc.rasterSampleCount = self.samples
         self.skyPipeline = try device.makeRenderPipelineState(descriptor: skyDesc)
@@ -129,6 +139,7 @@ public final class Renderer {
         self.brightPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_bright", pixelFormat: hdrFormat))
         self.blurPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_blur", pixelFormat: hdrFormat))
         self.compositePipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_composite", pixelFormat: colorPixelFormat))
+        self.ssrPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssr_fragment", pixelFormat: hdrFormat))
 
         guard let sceneDepth = Renderer.makeDepthState(device, compare: .less, write: true),
               let skyDepth = Renderer.makeDepthState(device, compare: .always, write: false),
@@ -186,19 +197,26 @@ public final class Renderer {
         let hdr: MTLPixelFormat = .rgba16Float
         guard let resolved = make("SceneResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let depth = make("Depth", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
+              let gbuffer = make("GBufferResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let refl = make("Reflections", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let bloomW = make("BloomA", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let bloomT = make("BloomB", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
             return false
         }
         sceneResolved = resolved
         depthTarget = depth
+        gbufferResolved = gbuffer
+        reflectionTarget = refl
         bloomA = bloomW
         bloomB = bloomT
         if samples > 1 {
-            guard let msaa = make("SceneMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private) else { return false }
+            guard let msaa = make("SceneMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
+                  let gmsaa = make("GBufferMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private) else { return false }
             sceneMSAA = msaa
+            gbufferMSAA = gmsaa
         } else {
             sceneMSAA = nil
+            gbufferMSAA = nil
         }
         return true
     }
@@ -218,10 +236,14 @@ public final class Renderer {
         let height = Int(max(view.drawableSize.height, 1))
         guard ensureTargets(width: width, height: height),
               let resolved = sceneResolved, let depth = depthTarget,
+              let gbuffer = gbufferResolved, let reflected = reflectionTarget,
               let bloomA = bloomA, let bloomB = bloomB else { return }
 
         let aspect = Float(width) / Float(height)
         var frame = makeFrame(camera: camera, aspect: aspect, time: time)
+        var reflUniforms = ReflectionUniforms()
+        reflUniforms.params = SIMD4<Float>(1.0, ReflectionTrace.maxDistance, ReflectionTrace.thicknessBase, ReflectionTrace.thicknessScale)
+        reflUniforms.screen = SIMD4<Float>(Float(reflected.width), Float(reflected.height), Renderer.farPlane, Float(ReflectionTrace.maxSteps))
 
         // Gather dynamic draw items once per frame (builds meshes lazily).
         let vehicles = snapshot.vehicles.map { v -> (specIndex: Int, model: Mat4, paint: SIMD3<Float>, brake: Bool, emergency: Bool, flash: Bool) in
@@ -268,6 +290,12 @@ public final class Renderer {
         scenePass.colorAttachments[0].storeAction = samples > 1 ? .multisampleResolve : .store
         scenePass.colorAttachments[0].texture = sceneMSAA ?? resolved
         scenePass.colorAttachments[0].resolveTexture = samples > 1 ? resolved : nil
+        // G-buffer: octahedral normal (rg), roughness (b), linear view depth / far (a).
+        scenePass.colorAttachments[1].loadAction = .clear
+        scenePass.colorAttachments[1].clearColor = MTLClearColor(red: 0.5, green: 0.5, blue: 0.0, alpha: 1.0)
+        scenePass.colorAttachments[1].storeAction = samples > 1 ? .multisampleResolve : .store
+        scenePass.colorAttachments[1].texture = gbufferMSAA ?? gbuffer
+        scenePass.colorAttachments[1].resolveTexture = samples > 1 ? gbuffer : nil
         scenePass.depthAttachment.loadAction = .clear
         scenePass.depthAttachment.clearDepth = 1.0
         scenePass.depthAttachment.storeAction = .dontCare
@@ -281,6 +309,7 @@ public final class Renderer {
         enc.setCullMode(.none)
         enc.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
         enc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        enc.setFragmentBytes(&reflUniforms, length: MemoryLayout<ReflectionUniforms>.stride, index: 3)
         enc.setFragmentTexture(shadowTexture, index: 3)
 
         enc.setRenderPipelineState(skyPipeline)
@@ -328,6 +357,18 @@ public final class Renderer {
         }
         enc.endEncoding()
 
+        // 2b. Ray-traced reflections at half resolution: one reflection ray per pixel marched
+        // against the G-buffer depth and coloured from the resolved HDR scene.
+        if let enc = postEncoder(commandBuffer, target: reflected, label: "Reflections") {
+            enc.setRenderPipelineState(ssrPipeline)
+            enc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            enc.setFragmentBytes(&reflUniforms, length: MemoryLayout<ReflectionUniforms>.stride, index: 2)
+            enc.setFragmentTexture(resolved, index: 0)
+            enc.setFragmentTexture(gbuffer, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+        }
+
         let halfW = Float(max(bloomA.width, 1))
         let halfH = Float(max(bloomA.height, 1))
         var post = PostUniforms()
@@ -373,6 +414,7 @@ public final class Renderer {
         out.setRenderPipelineState(compositePipeline)
         out.setFragmentTexture(resolved, index: 0)
         out.setFragmentTexture(bloomA, index: 1)
+        out.setFragmentTexture(reflected, index: 2)
         out.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
         out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         out.endEncoding()
@@ -464,7 +506,7 @@ public final class Renderer {
     private func makeFrame(camera: CameraState, aspect: Float, time: Float) -> FrameUniforms {
         let fov = camera.fovYDegrees * Float.pi / 180
         let view = Mat4.lookAt(eye: camera.eye, target: camera.target, up: Vec3(0, 1, 0))
-        let proj = Mat4.perspective(fovYRadians: fov, aspect: aspect, near: 0.2, far: 3500)
+        let proj = Mat4.perspective(fovYRadians: fov, aspect: aspect, near: 0.2, far: Renderer.farPlane)
         let tanHalf = ftan(fov * 0.5)
 
         var f = FrameUniforms()
