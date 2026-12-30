@@ -27,7 +27,7 @@ jobs:
         working-directory: ios-native/Packages/EmberCore
         run: swift test
 
-      - name: Test EmberWorld
+      - name: Test EmberSorld
         working-directory: ios-native/Packages/EmberWorld
         run: swift test
 
@@ -64,10 +64,44 @@ jobs:
           echo "Build succeeded"
           grep -n "BUILD SUCCEEDED" build-sim.log | tail -2
 
-      - name: Upload build log
+      - name: Smoke run in iOS Simulator
+        working-directory: ios-native
+        run: |
+          APP=build/Build/Products/Debug-iphonesimulator/Emberline.app
+          ls -d "$APP"
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+best = None
+for runtime, devs in d["devices"].items():
+    if "iOS" not in runtime:
+        continue
+    for dev in devs:
+        if not dev.get("isAvailable") or not dev["name"].startswith("iPhone"):
+            continue
+        if best is None or dev["name"] == "iPhone 17":
+            best = dev
+print(best["udid"] if best else "")
+')
+          echo "Simulator UDID: $UDID"
+          test -n "$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.portcaligo.emberline.native
+          sleep 20
+          xcrun simctl io "$UDID" screenshot smoke-title.png
+          echo "--- app process ---"
+          xcrun simctl spawn "$UDID" launchctl list | grep -i emberline || echo "app process not listed"
+          echo "--- app log highlights (last 60s) ---"
+          xcrun simctl spawn "$UDID" log show --last 60s --style compact --predicate 'process == "Emberline"' 2>/dev/null | grep -i -E "error|fail|fault|metal|texture|assert" | head -25 || true
+
+      - name: Upload build log and screenshot
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ios-native-build-log
-          path: ios-native/build-sim.log
+          path: |
+            ios-native/build-sim.log
+            ios-native/smoke-title.png
           if-no-files-found: ignore
