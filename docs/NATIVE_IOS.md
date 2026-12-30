@@ -2,7 +2,7 @@
 
 `ios-native/` is a native iOS version of EMBERLINE: instead of the WebGL build inside a `WKWebView` (`ios/`, `src/`), the game logic and renderer are written in Swift and Metal, with SwiftUI for the title screen, HUD and pause panel. The existing web game and its `WKWebView` shell stay untouched and keep working.
 
-This is **milestone 1**: an on-foot slice that shows the generated city of Port Caligo and lets you walk, sprint, jump and look around with touch controls. It is not yet the full game (see [Not in milestone 1](#not-in-milestone-1)).
+This is **milestone 2**: a fixed, hand-built Port Caligo with a realistic road layout (ring road, roundabout, avenues, side streets), 190 individual buildings, 36 drivable vehicles with their own physics specs, 56 pedestrians using 16 different body models (Rhea, the player, is one of them), six weapons, an HDR Metal renderer (MSAA, GGX, bloom, clouds) and the PS5 (DualSense) control scheme with sensitivity settings. It is not yet the full game (see [Not in milestone 2](#not-in-milestone-2)).
 
 ![Native title screen in the iOS Simulator](images/native-title-screen.png)
 
@@ -16,36 +16,45 @@ ios-native/
   Emberline/                  App target (SwiftUI + UIKit + Metal)
     EmberlineApp.swift        @main SwiftUI app
     GameView.swift            hosts GameViewController
-    GameViewController.swift  MTKView setup (sRGB, 4× MSAA, 120 Hz) + SwiftUI overlay host
+    GameViewController.swift  MTKView (sRGB drawable, 1 sample; renderer owns the HDR MSAA targets) + overlay host
     MetalCanvasView.swift     MTKView subclass, calls GameEngine.draw
-    GameEngine.swift          owns city, player, renderer, fixed 60 Hz stepper, HUD model
-    GameOverlayView.swift     title screen, HUD (FPS, district), pause panel, error banner
-    TouchControlsView.swift   LookPad, JoystickPad, HoldButton (RUN / JUMP)
-    TouchInput.swift          TouchInput state + HudModel (@Published HUD fields)
-    Shaders/Shaders.metal     scene, shadow and sky shaders
+    GameEngine.swift          owns GameSession, Renderer, fixed 60 Hz stepper, input polling, HUD model, haptics
+    ControllerInput.swift     GameController (DualSense / DualShock / Xbox) -> PS5 button mapping
+    TouchInput.swift          InputState (touch + pad), ControlSettingsStore (UserDefaults), HudModel
+    TouchControlsView.swift   PS5 touch layout: dynamic stick, look pad, △○✕□, L1/L2/R1/R2, D-pad, L3/R3
+    GameOverlayView.swift     title + PS5 legend, HUD (district, FPS, speed/gear or weapon/ammo), pause, settings
+    Shaders/Shaders.metal     GGX scene shader, shadow pass, sky with clouds, bloom bright / blur / composite
     Resources/Textures/       17 PBR PNGs copied from public/textures/ (folder reference)
     Assets.xcassets/          app icon + accent/launch colours
   Packages/
-    EmberCore/                math (Mat4, Vec3 = SIMD3<Float>, AABB, segmentAABB), RNG/noise, config, FixedStepper
-    EmberWorld/               city layout + generator (same hash seeds and formulas as src/world/layout.ts + city.ts)
-    EmberGame/                PlayerInput, PlayerController (movement, collision, third-person camera)
-    EmberRender/              Metal renderer: MeshBuilder, StaticWorldMesh, FacadeTextures, TextureLibrary, Renderer
+    EmberCore/                math, GeometryBuilder + MeshData + GeoVertex, OBB (oriented boxes), RNG, config, FixedStepper
+    EmberWorld/               FixedCity (types + queries) and FixedCityData (generated literal tables: 16 roads, 190 buildings, 201 props, 51 parking slots, 14 walk loops)
+    EmberGame/                PlayerInput / PadButton / GameInput / ControlSettings, PlayerController, VehicleSpec (36), Vehicle, Character (16 bodies + rig + pedestrians), Weapon (6), GameSession
+    EmberRender/              Metal renderer: ShaderTypes, MeshBuilder, FacadeTextures, TextureLibrary, CityMeshes, VehicleMeshes, CharacterMeshes, WeaponMeshes, Renderer
 ```
 
 The three logic packages (`EmberCore`, `EmberWorld`, `EmberGame`) have no Apple-only imports, so `swift test` runs them on Linux in CI. `EmberRender` and the app target need Xcode.
 
-## What milestone 1 does
+## What milestone 2 does
 
-- **City:** 8 districts (Downtown, Midtown, Little Marisol, Harbor, Foundry Row, Vesper Hills, Northgate, Caligo Heights), the 25×25 road grid, 7 special sites, block surfaces (plaza / lawn / asphalt yard), district-specific building rules and heights, rooftop blocks, harbor containers and building colliders. Generated in Swift from the same seeds as the web build, so the street layout matches `src/world/layout.ts`.
-- **Renderer (Metal):** one merged static vertex/index buffer per material (about 20 draw calls), PBR-lite fragment shader (albedo + normal map, Blinn-Phong specular with roughness, hemisphere ambient, directional golden-hour sun, exponential fog, ACES tonemap), 2048² shadow map with 3×3 PCF and texel snapping, full-screen sky shader, 4× MSAA, sRGB drawable. Facade textures for the 16 `FacadeStyle`s are drawn at runtime with Core Graphics (512² albedo + emissive window map, 4 bays × 4 floors). The 17 PBR PNGs from `public/textures/` are loaded from the bundle `Textures/` folder; a missing file falls back to a flat colour.
-- **Player:** third-person camera with wall collision (pulls in when blocked, full 5.6 m in the open), walk 4.4 m/s, sprint 7.6 m/s, jump (5.5 m/s take-off, gravity 16 m/s²), camera-relative steering, circle-vs-AABB push-out sliding along walls, world bounds and harbor water block. Fixed 60 Hz simulation; rendering runs at up to 120 Hz.
-- **Controls / UI:** SwiftUI overlay — title screen with START, HUD (FPS, district name), pause button and resume/restart panel, error banner if Metal setup fails. Touch: dynamic joystick in the left part of the screen, drag-to-look anywhere else, RUN and JUMP hold buttons.
+- **Fixed city (no procedural generation at runtime):** `FixedCityData.swift` is a literal Swift table generated once by a design script: 16 hand-authored roads as polylines (Caligo Loop ring road with a curved seafront, Caligo Roundabout at (0, −10) with 24 m outer / 11.5 m inner radius, Grand Avenue, Marisol Avenue, the diagonal Ember Avenue, 7 cross streets, 5 horizontal streets), 190 individual buildings with footprint, yaw, height, floors, facade style, roof kind, setbacks, landmark name and a district, 201 street props (lamps, trees, benches, hydrants, containers, fountain), 51 parking slots and 14 pedestrian walk loops. City bounds x ∈ [−470, 470], z ∈ [−310, 340]; the bay water is x ∈ [−470, −150], z ∈ [278, 430]. The design script checks clearances: every building stays off the road, off other buildings, inside the bounds and out of the water.
+- **Buildings and streets (rendered):** road ribbons with lane markings (dashed white lanes, yellow double centre on 4-lane roads, edge lines), zebra crossings, raised kerbs and 4 m pavements along every road, the roundabout island (kerb, lawn, fountain), a quay wall, and per-building detail: tiered setbacks, cornices, floor bands, shopfront glass and awnings on low floors, emissive signs, doors, parapets, hip / metal / flat roofs, rooftop units, water tanks, antennas and a multi-tier Spire tower. Facade tiles are 1024² albedo + emissive and 512² normal maps generated at launch for every `FacadeStyle`.
+- **Vehicles:** 36 specs across 19 kinds (sedans, hatchbacks, estates, coupes, sports cars, roadster, muscle car, supercar, SUVs, crossovers, pickup and crew cab, vans, box van, box truck, flatbed, cement mixer, limo, bus, taxi, police car / SUV / van, ambulance, fire engine, four motorcycles). Each spec has its own length, width, height, mass, top speed, acceleration, braking, grip, steering rate, wheelbase, wheel radius, horsepower, paint list and emergency flag. Each vehicle has its own procedural body mesh (cabin glass, roof, wheel arches, bumpers, grille, lights, mirrors, plates, exhaust; light bars and beacons on emergency vehicles; ladder on the fire engine; bed on the pickups; racks on the van). Physics: throttle / brake / reverse, speed-sensitive steering, lateral slip with grip, handbrake drift, surface grip (asphalt vs off-road), circle-vs-oriented-box collision, vehicle-vs-vehicle push, health damage on hard impacts. 51 cars are parked in the fixed slots; the nearest one to the spawn point is a Kestrel Cross at (7.55, 86.5).
+- **Player:** Rhea Calloway is body model 0 of 16. On foot: camera-relative movement with acceleration / deceleration (walk 4.2 m/s, sprint 7.4 m/s, aim 2.4 m/s), jump, dodge roll (9.5 m/s burst, 0.34 s), aim pose with over-the-shoulder camera (3.1 m, 48° FOV), third-person camera with wall collision. Driving: enter / exit with △, chase camera with collision and speed-based FOV, handbrake, siren toggle on emergency vehicles, R3 recentres the camera. Rhea has an articulated rig (torso, head, upper / lower arms with hands, thighs, shins, shoes) with walk, aim, recoil, driving and knocked-down poses.
+- **Characters:** 16 body models (Rhea Calloway, Marcus, Dana, Jonah, Mama Sol, Bex, Detective Hale, Ronan Vane, Patrol Officer, Sergeant, Thug, Clerk, Student, Runner, Elder, Worker) with their own height, shoulders, chest, waist, hips, leg fraction, arm length, bulk, skin / hair / clothing colours, hair style (short, buzz, long, bun, curly, cap, hardhat, bald), glasses, jacket, vest and backpack. Each part / layer pair is built as its own mesh (face with nose, ears, brow and chin; hair shapes; hands with thumb; shoes with sole and toe). 56 pedestrians walk 14 fixed sidewalk loops at their own speed and direction, with varied clothing and body models.
+- **Weapons:** six guns with their own models and stats: Caligo P9 (pistol), Harbor .44 (revolver), Vesper VP9 (SMG), Marisol M12 (pump shotgun, 8 pellets), Foundry AR (assault rifle), Precinct Carbine. Hip / aim spread, fire rate, magazine, reload time, recoil, range, hit-scan with wall blocking, pedestrians knocked down at zero health, muzzle flash, hit marker.
+- **Renderer (Metal):** HDR `rgba16Float` scene target with 4× MSAA and resolve, GGX specular / metallic PBR with normal mapping, hemisphere ambient plus a fake environment specular and rim light, 2048² shadow map with 3×3 PCF and texel snapping (static world, vehicles and characters cast shadows), sky with gradient, sun glow, drifting fbm clouds and stars, bloom (bright pass, separable blur, composite), ACES tonemap and vignette. Draw order: sky → static world → vehicles → characters → weapon and muzzle flash.
+- **Controls — PS5 scheme (touch and real controller):** on foot: left stick move, right stick / drag look, ✕ jump, ○ dodge, □ reload, △ enter nearest car, L1 / L3 sprint, L2 aim, R2 fire, R1 / D-pad → next weapon, D-pad ← previous weapon. Driving: R2 throttle, L2 brake / reverse, left stick steer, R1 handbrake, L1 siren (emergency vehicles), △ exit, R3 recentre camera. Options pauses. The touch overlay draws these buttons in the PS5 layout; `ControllerInput` maps a connected `GCExtendedGamepad` (DualSense, DualShock, Xbox) to the same buttons.
+- **Settings:** look sensitivity 0.3–3.0, aim sensitivity 0.2–2.0, steering sensitivity 0.4–2.0, right-stick look speed 0.8–6.0, invert-Y, auto-recentre driving camera, vibration. Saved in `UserDefaults`; available from the title screen and the pause menu.
+- **HUD:** district, FPS, weapon name / class / ammo / reloading / aim tag on foot; vehicle name, class, speed in km/h and gear while driving; "△ Drive the …" prompt near a car; pause button.
 
-## Not in milestone 1
+## Not in milestone 2
 
-- No vehicles, traffic, pedestrians, police, missions, interiors, audio, saves, weapon/combat, swimming, stamina or health.
-- No countryside/desert terrain, water surface, day/night cycle, weather, bloom or particles.
-- Park blocks, storage tanks/silos, street props, signs, gantries, doors and lane markings from the web city are not generated yet; only the city grid is drawn (the world outside the grid is empty ground).
+- No AI traffic, no drive-by shooting, no police pursuit, missions, interiors, audio, saves, swimming / boats, weather, day / night cycle, ragdoll physics, blood or damage models on characters. Bullets only knock pedestrians down (they get up again after 9 s).
+- Vehicle wheels do not spin or steer visually (the wheel meshes are fixed to the body). Motorcycle riders are not shown; the driver is drawn on foot only.
+- Buildings are boxes with facade textures and detail meshes; there are no enterable interiors and no LODs. Distant traffic does not exist, so the city is quiet.
+- The touch layout is fixed for landscape and has no repositioning or per-button size options. Haptics use `UIImpactFeedbackGenerator` only.
+- The graphics are an original low-poly / stylised look; they are not photoreal and not comparable to GTA V.
 - Swift 6 strict concurrency is not enabled yet (Swift 5 language mode, `SWIFT_STRICT_CONCURRENCY: minimal`).
 
 ## Build and run (macOS)
@@ -81,8 +90,8 @@ cd ios-native/Packages/EmberGame  && swift test
 
 `.github/workflows/ios-native.yml` runs on pushes touching `ios-native/**` and on manual dispatch:
 
-- **core** (ubuntu-latest): `swift test` in `EmberCore` (8 tests), `EmberWorld` (5 tests) and `EmberGame` (10 tests).
-- **simulator** (macos-26, Xcode 26.6): installs XcodeGen, runs `xcodegen generate`, builds the app for `generic/platform=iOS Simulator`, then boots an iPhone simulator, installs and launches the app, saves a title-screen screenshot and uploads `ios-native-build-log` (build log + screenshot).
+- **core** (ubuntu-latest): `swift test` in `EmberCore` (8 tests), `EmberWorld` (9 tests) and `EmberGame` (25 tests).
+- **simulator** (macos-26, Xcode 26.6): installs XcodeGen, runs `xcodegen generate`, builds the app for `generic/platform=iOS Simulator`, then boots an iPhone simulator, installs and launches the app with `-autostart` (starts gameplay directly), saves a screenshot and uploads `ios-native-build-log` (build log + screenshot). The app logs a status line every 5 s (`EMBERLINE native: ...`).
 
 ## Verification status
 
