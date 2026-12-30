@@ -1,0 +1,58 @@
+name: sync-photo-temp
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and extract photoreal texture pack
+        run: |
+          set -euo pipefail
+          PAGE="https://tmpfiles.org/w7egwpBzRUNQ/sync-photo.tar.gz"
+          DL=$(curl -sL --retry 5 "$PAGE" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -1)
+          echo "download url: $DL"
+          test -n "$DL"
+          curl -sL --retry 5 -o /tmp/sync-photo.tar.gz "$DL"
+          ls -l /tmp/sync-photo.tar.gz
+          tar -xzf /tmp/sync-photo.tar.gz
+          echo "extracted: $(git status --short | wc -l) changes"
+      - name: Remove old procedural textures
+        run: |
+          set -euo pipefail
+          cat > /tmp/dels.txt <<'DELS'
+ios-native/Emberline/Resources/Textures/asphalt_albedo.png
+ios-native/Emberline/Resources/Textures/asphalt_normal.png
+ios-native/Emberline/Resources/Textures/asphalt_rough.png
+ios-native/Emberline/Resources/Textures/brick_albedo.png
+ios-native/Emberline/Resources/Textures/brick_normal.png
+ios-native/Emberline/Resources/Textures/concrete_albedo.png
+ios-native/Emberline/Resources/Textures/concrete_normal.png
+ios-native/Emberline/Resources/Textures/ground_albedo.png
+ios-native/Emberline/Resources/Textures/ground_normal.png
+ios-native/Emberline/Resources/Textures/roofmetal_albedo.png
+ios-native/Emberline/Resources/Textures/roofmetal_normal.png
+ios-native/Emberline/Resources/Textures/rooftile_albedo.png
+ios-native/Emberline/Resources/Textures/rooftile_normal.png
+ios-native/Emberline/Resources/Textures/sidewalk_albedo.png
+ios-native/Emberline/Resources/Textures/sidewalk_normal.png
+ios-native/Emberline/Resources/Textures/wood_albedo.png
+ios-native/Emberline/Resources/Textures/wood_normal.png
+DELS
+          while IFS= read -r f; do [ -n "$f" ] && rm -f "$f"; done < /tmp/dels.txt
+      - name: Commit and push to main
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A ios-native docs CHANGELOG.md
+          git commit -m "Add photoreal textures: CC0 Poly Haven PBR pack, ORM maps, tiled materials"
+          git push origin HEAD:main
+          git log --oneline -1
