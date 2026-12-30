@@ -27,6 +27,7 @@
 
 ### Not verified / limits
 
+- Follow-up commit `2524c34` (brighter ambient, tinted sign emissive, HUD spacing): CI run [52758830449](https://github.com/1446525/emberline/actions/runs/52758830449) built it (Simulator build succeeded, attempt 3) but the smoke step hung during Simulator boot, so it has no screenshot or log yet.
 - Touch input, a real DualSense controller, the settings panel, driving, shooting and pause were not exercised in the Simulator; they are covered only by unit tests and code review.
 - No arm64 device build was made; frame rate was measured only in the iOS Simulator (58–60 FPS on the iPhone 17 simulator), not on a real iPhone.
 - Still missing: AI traffic, drive-by shooting, police, missions, interiors, audio, saves, swimming / boats, weather, day / night cycle, ragdoll, visual wheel spin / steer, motorcycle riders, blood or damage models. The look is stylised low-poly, not photoreal.
