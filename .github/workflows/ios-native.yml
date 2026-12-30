@@ -27,7 +27,7 @@ jobs:
         working-directory: ios-native/Packages/EmberCore
         run: swift test
 
-      - name: Test EmberSorld
+      - name: Test EmberWorld
         working-directory: ios-native/Packages/EmberWorld
         run: swift test
 
@@ -69,20 +69,10 @@ jobs:
         run: |
           APP=build/Build/Products/Debug-iphonesimulator/Emberline.app
           ls -d "$APP"
-          UDID=$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-best = None
-for runtime, devs in d["devices"].items():
-    if "iOS" not in runtime:
-        continue
-    for dev in devs:
-        if not dev.get("isAvailable") or not dev["name"].startswith("iPhone"):
-            continue
-        if best is None or dev["name"] == "iPhone 17":
-            best = dev
-print(best["udid"] if best else "")
-')
+          UDID=$(xcrun simctl list devices available | grep -m1 -E '^[[:space:]]+iPhone 17 \(' | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          if [ -z "$UDID" ]; then
+            UDID=$(xcrun simctl list devices available | grep -m1 -E '^[[:space:]]+iPhone' | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          fi
           echo "Simulator UDID: $UDID"
           test -n "$UDID"
           xcrun simctl boot "$UDID" || true
