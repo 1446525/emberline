@@ -7,6 +7,11 @@ on:
       - 'ios-native/**'
       - '.github/workflows/ios-native.yml'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub release tag to attach the unsigned native IPA to (leave empty to skip publishing)"
+        required: false
+        default: ""
 
 concurrency:
   group: ios-native-${{ github.ref }}
@@ -65,6 +70,7 @@ jobs:
           grep -n "BUILD SUCCEEDED" build-sim.log | tail -2
 
       - name: Smoke run in iOS Simulator
+        timeout-minutes: 15
         working-directory: ios-native
         run: |
           APP=build/Build/Products/Debug-iphonesimulator/Emberline.app
@@ -100,3 +106,89 @@ jobs:
             ios-native/smoke-title.png
             ios-native/smoke.log
           if-no-files-found: ignore
+
+  device:
+    name: Build unsigned native IPA (device, arm64)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-native
+        run: xcodegen generate
+
+      - name: Build app for device (arm64, unsigned)
+        working-directory: ios-native
+        run: |
+          set -o pipefail
+          xcodebuild -project Emberline.xcodeproj -scheme Emberline -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= build 2>&1 | tee build-device.log
+          echo "Build finished (exit ${PIPESTATUS[0]})"
+
+      - name: Verify build succeeded
+        working-directory: ios-native
+        run: |
+          grep -n "BUILD SUCCEEDED" build-device.log | tail -2
+          test -d build/Build/Products/Release-iphoneos/Emberline.app
+
+      - name: Package unsigned IPA
+        working-directory: ios-native
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Release-iphoneos/Emberline.app
+          test -d ${APP}
+          rm -rf Payload Emberline-native-unsigned.ipa Emberline-native-unsigned.ipa.sha256
+          mkdir -p Payload
+          cp -R ${APP} Payload/
+          zip -qry Emberline-native-unsigned.ipa Payload
+          shasum -a 256 Emberline-native-unsigned.ipa | tee Emberline-native-unsigned.ipa.sha256
+          ls -la Emberline-native-unsigned.ipa
+
+      - name: Upload unsigned native IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Emberline-native-unsigned-ipa
+          path: |
+            ios-native/Emberline-native-unsigned.ipa
+            ios-native/Emberline-native-unsigned.ipa.sha256
+            ios-native/build-device.log
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Attach native IPA to GitHub Release
+    runs-on: ubuntu-latest
+    needs: [device]
+    if: ${{ needs.device.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: Emberline-native-unsigned-ipa
+
+      - name: Publish release with available IPAs
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: EMBERLINE Native ${{ inputs.release_tag }} — unsigned iOS build (milestone 2)
+          body: |
+            Unsigned iPhone build of EMBERLINE Native (Swift + Metal + SwiftUI) from `main` commit `${{ github.sha }}`, produced by the `iOS Native` workflow (device IPA job).
+
+            This is the native rebuild (milestone 2): fixed 190-building city, 36 vehicles, 16 character models, 6 weapons, HDR renderer, PS5 touch controls.
+
+            **This IPA is not code-signed.** It does not install on an iPhone as-is. Re-sign it with your own Apple developer certificate and provisioning profile first — see `docs/SIGNING.md`.
+
+            - `Emberline-native-unsigned.ipa` — unsigned device build (arm64, iOS 17+)
+            - `Emberline-native-unsigned.ipa.sha256` — checksum file
+          files: artifacts/**/*
+          fail_on_unmatched_files: false
+          draft: false
+          prerelease: false
