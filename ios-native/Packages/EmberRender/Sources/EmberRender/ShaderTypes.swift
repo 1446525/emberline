@@ -116,6 +116,7 @@ public struct NeuralRenderParams {
     public var shadowQuality: Float = 1.0
     public var useRayTracing: Bool = false
     public var jitter: SIMD2<Float> = .zero
+    public var useFrameGen: Bool = false
     public init() {}
 }
 
@@ -124,6 +125,12 @@ public struct NeuralRenderParams {
 public protocol NeuralRenderHooks: AnyObject {
     /// Parameters for the frame being drawn. `drawableWidth/Height` are the view drawable size.
     func neuralParams(drawableWidth: Int, drawableHeight: Int) -> NeuralRenderParams
+    /// Optional hook: captures the finished rendered frame into the frame generation pipeline.
+    func neuralCaptureFrame(commandBuffer: MTLCommandBuffer, texture: MTLTexture)
     /// Reports the real metrics of the frame that was just committed.
     func neuralFramePresented(internalWidth: Int, internalHeight: Int, outputWidth: Int, outputHeight: Int, viewProjection: Mat4, useMetalFX: Bool, gpuSeconds: Double)
+}
+
+extension NeuralRenderHooks {
+    public func neuralCaptureFrame(commandBuffer: MTLCommandBuffer, texture: MTLTexture) {}
 }
