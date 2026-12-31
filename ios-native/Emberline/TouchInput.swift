@@ -95,7 +95,8 @@ final class InputState {
         g.move = (pm.x * pm.x + pm.y * pm.y > 0.03) ? pm : touchMove
         // Stick look: convert deflection to look points (1 point = touchLookScale radians) so
         // GameSession applies the same sensitivity as the touch drag pad. Right stick right is
-        // positive x; right stick up is positive y, while touch points grow downward.
+        // positive x and turns the view right. For look.y, positive looks down (the touch drag
+        // direction); right stick up (positive y) looks up, so it maps to negative look.y.
         let pointsPerRadian = 1.0 / max(settings.touchLookScale, 0.0001)
         let stickX = padLook.x * settings.stickLookSpeed * dt * pointsPerRadian
         let stickY = padLook.y * settings.stickLookSpeed * dt * pointsPerRadian
@@ -113,8 +114,8 @@ final class InputState {
 
 /// Persists the control settings in UserDefaults.
 enum ControlSettingsStore {
-    // v2: faster look defaults and the new AI upscaling / frame generation fields. Older v1
-    // data is ignored so existing installs pick up the corrected controls and new defaults.
+    // v2: faster look defaults and the corrected look direction. Older v1 data is ignored so
+    // existing installs pick up the corrected controls and new defaults.
     private static let key = "emberline.controlSettings.v2"
     private static let legacyKey = "emberline.controlSettings.v1"
 
@@ -142,8 +143,6 @@ final class HudModel: ObservableObject {
     @Published var fps = 0
     @Published var info = HudInfo()
     @Published var errorMessage: String?
-    /// Active upscaling backend and resolutions, filled in by the engine (for the settings panel).
-    @Published var graphicsStatus = ""
     @Published var settings: ControlSettings {
         didSet {
             if settings != oldValue { ControlSettingsStore.save(settings) }

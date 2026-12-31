@@ -8,7 +8,6 @@
 import Foundation
 import Metal
 import MetalKit
-import MetalFX
 import EmberCore
 import EmberWorld
 import EmberGame
@@ -33,8 +32,6 @@ public final class Renderer {
     private let brightPipeline: MTLRenderPipelineState
     private let blurPipeline: MTLRenderPipelineState
     private let compositePipeline: MTLRenderPipelineState
-    private let presentPipeline: MTLRenderPipelineState
-    private let sharpenPipeline: MTLRenderPipelineState
     private let ssrPipeline: MTLRenderPipelineState
     private let volumetricPipeline: MTLRenderPipelineState
     private let sceneDepthState: MTLDepthStencilState
@@ -47,16 +44,9 @@ public final class Renderer {
     private let sunDir: Vec3
     private let shadowHalfExtent: Float = 70
 
-    // Offscreen render targets, recreated when the drawable size or the upscale mode changes.
-    private var targetDrawWidth = 0
-    private var targetDrawHeight = 0
-    private var targetAIUpscale = false
-    /// Scene render resolution (half of the 4K-class output when AI upscaling is on).
+    // Offscreen render targets, recreated when the drawable size changes.
     private var targetWidth = 0
     private var targetHeight = 0
-    private var outputWidth = 0
-    private var outputHeight = 0
-    private var aiUpscaleActive = false
     private var sceneMSAA: MTLTexture?
     private var sceneResolved: MTLTexture?
     private var depthTarget: MTLTexture?
@@ -66,12 +56,6 @@ public final class Renderer {
     private var volumetricTarget: MTLTexture?
     private var bloomA: MTLTexture?
     private var bloomB: MTLTexture?
-    // AI upscaling: composite at the reduced render size, upscale to a 4K-class output.
-    private var compositeTarget: MTLTexture?
-    private var upscaledTarget: MTLTexture?
-    private var spatialScaler: MTLFXSpatialScaler?
-    /// Short status line: active upscaler (MetalFX / GPU fallback) and resolutions.
-    public private(set) var upscaleStatus = "Native resolution"
 
     // Dynamic mesh caches.
     private var vehicleMeshes: [Int: [(part: VehiclePart, mesh: StaticMesh)]] = [:]
@@ -93,7 +77,7 @@ public final class Renderer {
         guard let library = device.makeDefaultLibrary() else { throw RendererError.noLibrary }
         let names = ["ember_scene_vertex", "ember_scene_fragment", "ember_sky_vertex", "ember_sky_fragment",
                      "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite",
-                     "ember_ssr_fragment", "ember_volumetric_fragment", "ember_upscale_present", "ember_upscale_sharpen"]
+                     "ember_ssr_fragment", "ember_volumetric_fragment"]
         var functions: [String: MTLFunction] = [:]
         for name in names {
             guard let fn = library.makeFunction(name: name) else { throw RendererError.missingShader(name) }
@@ -159,8 +143,6 @@ public final class Renderer {
         self.brightPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_bright", pixelFormat: hdrFormat))
         self.blurPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_blur", pixelFormat: hdrFormat))
         self.compositePipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_composite", pixelFormat: colorPixelFormat))
-        self.presentPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_upscale_present", pixelFormat: colorPixelFormat))
-        self.sharpenPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_upscale_sharpen", pixelFormat: colorPixelFormat))
         self.ssrPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssr_fragment", pixelFormat: hdrFormat))
         self.volumetricPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_volumetric_fragment", pixelFormat: hdrFormat))
 
@@ -201,33 +183,10 @@ public final class Renderer {
 
     // MARK: - Targets
 
-    private func ensureTargets(drawableWidth: Int, drawableHeight: Int, aiUpscale4K: Bool) -> Bool {
-        let drawW = max(1, drawableWidth)
-        let drawH = max(1, drawableHeight)
-        var outW = drawW
-        var outH = drawH
-        var renderW = drawW
-        var renderH = drawH
-        if aiUpscale4K {
-            // 4K-class output: fit the drawable aspect inside 3840 x 2160.
-            let scale = min(3840.0 / Float(drawW), 2160.0 / Float(drawH))
-            outW = min(3840, max(2, Int((Float(drawW) * scale).rounded()) & ~1))
-            outH = min(2160, max(2, Int((Float(drawH) * scale).rounded()) & ~1))
-            // MetalFX spatial scaling supports up to 2x: render at half the output size.
-            renderW = max(1, outW / 2)
-            renderH = max(1, outH / 2)
-        }
-        if targetDrawWidth == drawW && targetDrawHeight == drawH && targetAIUpscale == aiUpscale4K && sceneResolved != nil {
-            return true
-        }
-        targetDrawWidth = drawW
-        targetDrawHeight = drawH
-        targetAIUpscale = aiUpscale4K
-        targetWidth = renderW
-        targetHeight = renderH
-        outputWidth = outW
-        outputHeight = outH
-        aiUpscaleActive = aiUpscale4K
+    private func ensureTargets(width: Int, height: Int) -> Bool {
+        if width == targetWidth && height == targetHeight && sceneResolved != nil { return true }
+        targetWidth = width
+        targetHeight = height
 
         func make(_ label: String, format: MTLPixelFormat, w: Int, h: Int, samples: Int, usage: MTLTextureUsage, storage: MTLStorageMode) -> MTLTexture? {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: max(1, w), height: max(1, h), mipmapped: false)
@@ -241,14 +200,13 @@ public final class Renderer {
         }
 
         let hdr: MTLPixelFormat = .rgba16Float
-        guard let resolved = make("SceneResolved", format: hdr, w: renderW, h: renderH, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
-              let depth = make("Depth", format: .depth32Float, w: renderW, h: renderH, samples: samples, usage: [.renderTarget], storage: .private),
-              let gbuffer = make("GBufferResolved", format: hdr, w: renderW, h: renderH, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
-              let refl = make("Reflections", format: hdr, w: renderW / 2, h: renderH / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
-              let vol = make("Volumetrics", format: hdr, w: renderW / 2, h: renderH / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
-              let bloomW = make("BloomA", format: hdr, w: renderW / 2, h: renderH / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
-              let bloomT = make("BloomB", format: hdr, w: renderW / 2, h: renderH / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
-            sceneResolved = nil
+        guard let resolved = make("SceneResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let depth = make("Depth", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
+              let gbuffer = make("GBufferResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let refl = make("Reflections", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let vol = make("Volumetrics", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let bloomW = make("BloomA", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let bloomT = make("BloomB", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
             return false
         }
         sceneResolved = resolved
@@ -259,83 +217,35 @@ public final class Renderer {
         bloomA = bloomW
         bloomB = bloomT
         if samples > 1 {
-            guard let msaa = make("SceneMSAA", format: hdr, w: renderW, h: renderH, samples: samples, usage: [.renderTarget], storage: .private),
-                  let gmsaa = make("GBufferMSAA", format: hdr, w: renderW, h: renderH, samples: samples, usage: [.renderTarget], storage: .private) else {
-                sceneResolved = nil
-                return false
-            }
+            guard let msaa = make("SceneMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
+                  let gmsaa = make("GBufferMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private) else { return false }
             sceneMSAA = msaa
             gbufferMSAA = gmsaa
         } else {
             sceneMSAA = nil
             gbufferMSAA = nil
         }
-
-        // AI upscaling: composite at the reduced render size, then upscale to the 4K-class
-        // output. MetalFX (Apple's machine-learning spatial upscaler) is used when the GPU
-        // supports it; otherwise a GPU sharpening pass does the upscale (for example in the
-        // Simulator, which does not expose MetalFX).
-        compositeTarget = nil
-        upscaledTarget = nil
-        spatialScaler = nil
-        if aiUpscale4K {
-            var scaler: MTLFXSpatialScaler?
-            if MTLFXSpatialScalerDescriptor.supportsDevice(device) {
-                let d = MTLFXSpatialScalerDescriptor()
-                d.inputWidth = renderW
-                d.inputHeight = renderH
-                d.outputWidth = outW
-                d.outputHeight = outH
-                d.colorTextureFormat = drawableFormat
-                d.outputTextureFormat = drawableFormat
-                d.colorProcessingMode = .perceptual
-                scaler = d.makeSpatialScaler(device: device)
-            }
-            let colorUsage = (scaler?.colorTextureUsage ?? [.shaderRead]).union([.renderTarget, .shaderRead])
-            let outputUsage = (scaler?.outputTextureUsage ?? [.shaderRead]).union([.renderTarget, .shaderRead])
-            guard let composite = make("CompositeLDR", format: drawableFormat, w: renderW, h: renderH, samples: 1, usage: colorUsage, storage: .private),
-                  let upscaled = make("Upscaled4K", format: drawableFormat, w: outW, h: outH, samples: 1, usage: outputUsage, storage: .private) else {
-                sceneResolved = nil
-                return false
-            }
-            compositeTarget = composite
-            upscaledTarget = upscaled
-            if let s = scaler {
-                s.colorTexture = composite
-                s.outputTexture = upscaled
-                s.inputContentWidth = renderW
-                s.inputContentHeight = renderH
-                spatialScaler = s
-                upscaleStatus = String(format: "MetalFX AI upscale %d×%d → %d×%d (4K output)", renderW, renderH, outW, outH)
-            } else {
-                upscaleStatus = String(format: "GPU upscale (MetalFX unavailable) %d×%d → %d×%d", renderW, renderH, outW, outH)
-            }
-        } else {
-            upscaleStatus = String(format: "Native %d×%d (AI upscaling off)", drawW, drawH)
-        }
         return true
     }
 
     // MARK: - Frame
 
-    public func draw(in view: MTKView, camera: CameraState, time: Float, snapshot: SessionSnapshot, aiUpscale4K: Bool = false) {
+    public func draw(in view: MTKView, camera: CameraState, time: Float, snapshot: SessionSnapshot) {
+        if !loggedFirstFrame {
+            loggedFirstFrame = true
+            NSLog("EMBERLINE native: first draw call size=%.0fx%.0f", view.drawableSize.width, view.drawableSize.height)
+        }
         guard let drawable = view.currentDrawable,
               let outPass = view.currentRenderPassDescriptor,
               let commandBuffer = queue.makeCommandBuffer() else { return }
 
-        guard ensureTargets(drawableWidth: Int(max(view.drawableSize.width, 1)),
-                            drawableHeight: Int(max(view.drawableSize.height, 1)),
-                            aiUpscale4K: aiUpscale4K),
+        let width = Int(max(view.drawableSize.width, 1))
+        let height = Int(max(view.drawableSize.height, 1))
+        guard ensureTargets(width: width, height: height),
               let resolved = sceneResolved, let depth = depthTarget,
               let gbuffer = gbufferResolved, let reflected = reflectionTarget, let volumetrics = volumetricTarget,
               let bloomA = bloomA, let bloomB = bloomB else { return }
-        if !loggedFirstFrame {
-            loggedFirstFrame = true
-            NSLog("EMBERLINE native: first draw call size=%.0fx%.0f | %@", view.drawableSize.width, view.drawableSize.height, upscaleStatus)
-        }
 
-        let width = targetWidth
-        let height = targetHeight
         let aspect = Float(width) / Float(height)
         var frame = makeFrame(camera: camera, aspect: aspect, time: time)
         var reflUniforms = ReflectionUniforms()
@@ -517,59 +427,22 @@ public final class Renderer {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         }
-        // 6. Composite: reflections + volumetric light + bloom + tonemap + vignette.
-        // With AI upscaling the composite goes to the reduced-size LDR target, is upscaled to
-        // the 4K-class output (MetalFX or GPU sharpening fallback) and is then copied into the
-        // drawable. Without it the composite writes straight into the drawable.
+        // 6. Composite into the drawable: reflections + volumetric light + bloom + tonemap + vignette.
         outPass.colorAttachments[0].loadAction = .dontCare
         outPass.colorAttachments[0].storeAction = .store
-        if aiUpscaleActive, let composite = compositeTarget, let upscaled = upscaledTarget {
-            if let enc = postEncoder(commandBuffer, target: composite, label: "Composite") {
-                enc.setRenderPipelineState(compositePipeline)
-                enc.setFragmentTexture(resolved, index: 0)
-                enc.setFragmentTexture(bloomA, index: 1)
-                enc.setFragmentTexture(reflected, index: 2)
-                enc.setFragmentTexture(volumetrics, index: 3)
-                enc.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                enc.endEncoding()
-            }
-            if let scaler = spatialScaler {
-                scaler.colorTexture = composite
-                scaler.outputTexture = upscaled
-                scaler.inputContentWidth = width
-                scaler.inputContentHeight = height
-                scaler.encode(commandBuffer: commandBuffer)
-            } else if let enc = postEncoder(commandBuffer, target: upscaled, label: "Upscale") {
-                enc.setRenderPipelineState(sharpenPipeline)
-                enc.setFragmentTexture(composite, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                enc.endEncoding()
-            }
-            guard let out = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) else {
-                commandBuffer.commit()
-                return
-            }
-            out.label = "Present"
-            out.setRenderPipelineState(presentPipeline)
-            out.setFragmentTexture(upscaled, index: 0)
-            out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            out.endEncoding()
-        } else {
-            guard let out = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) else {
-                commandBuffer.commit()
-                return
-            }
-            out.label = "Composite"
-            out.setRenderPipelineState(compositePipeline)
-            out.setFragmentTexture(resolved, index: 0)
-            out.setFragmentTexture(bloomA, index: 1)
-            out.setFragmentTexture(reflected, index: 2)
-            out.setFragmentTexture(volumetrics, index: 3)
-            out.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
-            out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            out.endEncoding()
+        guard let out = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) else {
+            commandBuffer.commit()
+            return
         }
+        out.label = "Composite"
+        out.setRenderPipelineState(compositePipeline)
+        out.setFragmentTexture(resolved, index: 0)
+        out.setFragmentTexture(bloomA, index: 1)
+        out.setFragmentTexture(reflected, index: 2)
+        out.setFragmentTexture(volumetrics, index: 3)
+        out.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
+        out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        out.endEncoding()
 
         commandBuffer.present(drawable)
         commandBuffer.commit()

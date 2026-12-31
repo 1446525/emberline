@@ -362,35 +362,23 @@ final class GameSessionTests: XCTestCase {
         XCTAssertGreaterThan(driveYawAfter(-40), 0.05)
 
         // The faster touch and stick defaults give a noticeable camera turn per swipe.
-        var defaults = ControlSettings()
+        let defaults = ControlSettings()
         XCTAssertGreaterThanOrEqual(defaults.touchLookScale, 0.0055)
         XCTAssertGreaterThanOrEqual(defaults.stickLookSpeed, 4.0)
-        XCTAssertTrue(defaults.aiUpscale4K)
-        XCTAssertFalse(defaults.frameGeneration)
-        XCTAssertEqual(defaults.frameGenRate, 2)
 
         // Out-of-range values are clamped.
         var c = ControlSettings(); c.lookSensitivity = 99; c.aimSensitivity = 0; c.steerSensitivity = -3
-        c.touchLookScale = 1; c.stickLookSpeed = 99; c.frameGenRate = 99
+        c.touchLookScale = 1; c.stickLookSpeed = 99
         let clamped = c.clamped()
         XCTAssertEqual(clamped.lookSensitivity, 3.0)
         XCTAssertEqual(clamped.aimSensitivity, 0.2)
         XCTAssertEqual(clamped.steerSensitivity, 0.4)
         XCTAssertEqual(clamped.touchLookScale, 0.02)
         XCTAssertEqual(clamped.stickLookSpeed, 8.0)
-        XCTAssertEqual(clamped.frameGenRate, 4)
-        c.frameGenRate = 0
-        XCTAssertEqual(c.clamped().frameGenRate, 2)
-        defaults.frameGeneration = true
-        defaults.frameGenRate = 4
-        defaults.aiUpscale4K = false
-        // Settings (including the graphics/AI options) survive a JSON round trip.
-        let data = try! JSONEncoder().encode(defaults)
+        // Settings survive a JSON round trip (they are stored in UserDefaults).
+        let data = try! JSONEncoder().encode(clamped)
         let decoded = try! JSONDecoder().decode(ControlSettings.self, from: data)
-        XCTAssertEqual(decoded, defaults)
-        let data2 = try! JSONEncoder().encode(clamped)
-        let decoded2 = try! JSONDecoder().decode(ControlSettings.self, from: data2)
-        XCTAssertEqual(decoded2, clamped)
+        XCTAssertEqual(decoded, clamped)
     }
 
     func testSteerSensitivityWhenDriving() {

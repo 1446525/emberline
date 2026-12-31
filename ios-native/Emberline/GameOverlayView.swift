@@ -337,7 +337,7 @@ private struct PauseView: View {
                     Button {
                         showSettings.toggle()
                     } label: {
-                        Text(showSettings ? "HIDE SETTINGS" : "CONTROLS & GRAPHICS")
+                        Text(showSettings ? "HIDE SETTINGS" : "CONTROLS & SENSITIVITY")
                             .font(.system(size: 13, weight: .heavy, design: .rounded))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 20)
@@ -347,9 +347,10 @@ private struct PauseView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .frame(width: 250)
+                .frame(width: 300)
                 if showSettings {
-                    SettingsPanel(hud: engine.hud, height: 300)
+                    SettingsPanel(hud: engine.hud)
+                        .frame(width: 380)
                 }
             }
             .padding(26)
@@ -367,7 +368,7 @@ private struct SettingsSheet: View {
         ZStack {
             Color.black.opacity(0.66).ignoresSafeArea()
             VStack(spacing: 12) {
-                SettingsPanel(hud: hud, height: 250)
+                SettingsPanel(hud: hud)
                 Button(action: onClose) {
                     Text("DONE")
                         .font(.system(size: 16, weight: .heavy, design: .rounded))
@@ -386,136 +387,87 @@ private struct SettingsSheet: View {
     }
 }
 
-/// Sensitivity sliders, toggles and AI graphics options, bound directly to the persisted
-/// settings. Scrolls because the panel holds more rows than fit on a phone in landscape.
+/// Sensitivity sliders and toggles, bound directly to the persisted settings.
 private struct SettingsPanel: View {
     @ObservedObject var hud: HudModel
-    var height: CGFloat = 300
 
     var body: some View {
-        ScrollView(showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("CONTROLS & GRAPHICS")
-                    .font(.system(size: 13, weight: .heavy, design: .rounded))
-                    .kerning(2)
-                    .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
+        VStack(alignment: .leading, spacing: 10) {
+            Text("CONTROLS & SENSITIVITY")
+                .font(.system(size: 13, weight: .heavy, design: .rounded))
+                .kerning(2)
+                .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
 
-                slider("Look sensitivity (camera / touch pad)", value: Binding(
-                    get: { Double(hud.settings.lookSensitivity) },
-                    set: { hud.settings.lookSensitivity = Float($0) }
-                ), range: 0.3...3.0, format: "%.2f")
+            slider("Look sensitivity (camera / touch pad)", value: Binding(
+                get: { Double(hud.settings.lookSensitivity) },
+                set: { hud.settings.lookSensitivity = Float($0) }
+            ), range: 0.3...3.0, format: "%.2f")
 
-                slider("Aim sensitivity (while holding L2)", value: Binding(
-                    get: { Double(hud.settings.aimSensitivity) },
-                    set: { hud.settings.aimSensitivity = Float($0) }
-                ), range: 0.2...2.0, format: "%.2f")
+            slider("Aim sensitivity (while holding L2)", value: Binding(
+                get: { Double(hud.settings.aimSensitivity) },
+                set: { hud.settings.aimSensitivity = Float($0) }
+            ), range: 0.2...2.0, format: "%.2f")
 
-                slider("Steering sensitivity (vehicles)", value: Binding(
-                    get: { Double(hud.settings.steerSensitivity) },
-                    set: { hud.settings.steerSensitivity = Float($0) }
-                ), range: 0.4...2.0, format: "%.2f")
+            slider("Steering sensitivity (vehicles)", value: Binding(
+                get: { Double(hud.settings.steerSensitivity) },
+                set: { hud.settings.steerSensitivity = Float($0) }
+            ), range: 0.4...2.0, format: "%.2f")
 
-                slider("Stick look speed (right stick)", value: Binding(
-                    get: { Double(hud.settings.stickLookSpeed) },
-                    set: { hud.settings.stickLookSpeed = Float($0) }
-                ), range: 0.8...8.0, format: "%.1f")
+            slider("Stick look speed (right stick)", value: Binding(
+                get: { Double(hud.settings.stickLookSpeed) },
+                set: { hud.settings.stickLookSpeed = Float($0) }
+            ), range: 0.8...8.0, format: "%.1f")
 
-                Toggle(isOn: Binding(
-                    get: { hud.settings.invertY },
-                    set: { hud.settings.invertY = $0 }
-                )) {
-                    Text("Invert vertical look")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-                .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
-
-                Toggle(isOn: Binding(
-                    get: { hud.settings.autoRecenterCamera },
-                    set: { hud.settings.autoRecenterCamera = $0 }
-                )) {
-                    Text("Auto-recentre driving camera")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-                .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
-
-                Toggle(isOn: Binding(
-                    get: { hud.settings.vibration },
-                    set: { hud.settings.vibration = $0 }
-                )) {
-                    Text("Vibration / haptics")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-                .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
-
-                Text("GRAPHICS & AI")
-                    .font(.system(size: 13, weight: .heavy, design: .rounded))
-                    .kerning(2)
-                    .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
-                    .padding(.top, 4)
-
-                Toggle(isOn: Binding(
-                    get: { hud.settings.aiUpscale4K },
-                    set: { hud.settings.aiUpscale4K = $0 }
-                )) {
-                    Text("AI upscaling to 4K")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-                .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
-
-                Toggle(isOn: Binding(
-                    get: { hud.settings.frameGeneration },
-                    set: { hud.settings.frameGeneration = $0 }
-                )) {
-                    Text("AI frame generation")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-                .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
-
-                slider("Frame gen rate", value: Binding(
-                    get: { Double(hud.settings.frameGenRate) },
-                    set: { hud.settings.frameGenRate = Int($0.rounded()) }
-                ), range: 2...4, format: "%.0f×", step: 1)
-                    .opacity(hud.settings.frameGeneration ? 1.0 : 0.5)
-
-                if !hud.graphicsStatus.isEmpty {
-                    Text(hud.graphicsStatus)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Text("AI upscaling renders at reduced resolution and uses MetalFX on supported iPhones (with a GPU sharpening fallback). Frame generation renders smoothed in-between frames; higher rates are smoother and add a little delay, so turn it off for the fastest controls.")
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Button {
-                    hud.resetSettings()
-                } label: {
-                    Text("RESET TO DEFAULTS")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .kerning(1)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.white.opacity(0.12)))
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 2)
+            Toggle(isOn: Binding(
+                get: { hud.settings.invertY },
+                set: { hud.settings.invertY = $0 }
+            )) {
+                Text("Invert vertical look")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
             }
-            .padding(18)
+            .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
+
+            Toggle(isOn: Binding(
+                get: { hud.settings.autoRecenterCamera },
+                set: { hud.settings.autoRecenterCamera = $0 }
+            )) {
+                Text("Auto-recentre driving camera")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
+
+            Toggle(isOn: Binding(
+                get: { hud.settings.vibration },
+                set: { hud.settings.vibration = $0 }
+            )) {
+                Text("Vibration / haptics")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
+
+            Button {
+                hud.resetSettings()
+            } label: {
+                Text("RESET TO DEFAULTS")
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .kerning(1)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
         }
-        .frame(width: 400, height: height)
+        .padding(18)
         .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.45)))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
     }
 
-    private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String, step: Double? = nil) -> some View {
+    private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(title)
@@ -526,13 +478,8 @@ private struct SettingsPanel: View {
                     .font(.system(size: 12, weight: .bold, design: .monospaced))
                     .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
             }
-            if let step {
-                Slider(value: value, in: range, step: step)
-                    .tint(Color(red: 1.0, green: 0.54, blue: 0.16))
-            } else {
-                Slider(value: value, in: range)
-                    .tint(Color(red: 1.0, green: 0.54, blue: 0.16))
-            }
+            Slider(value: value, in: range)
+                .tint(Color(red: 1.0, green: 0.54, blue: 0.16))
         }
     }
 }

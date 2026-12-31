@@ -93,13 +93,6 @@ public struct ControlSettings: Equatable, Codable {
     public var touchLookScale: Float = 0.0060
     /// Right stick base speed in radians per second at full deflection (0.8 ... 8.0).
     public var stickLookSpeed: Float = 4.2
-    /// Render the scene at half of a 4K-class output (3840 x 2160 max) and upscale it with
-    /// MetalFX (a GPU sharpening pass is used when MetalFX is not available).
-    public var aiUpscale4K: Bool = true
-    /// Generate interpolated in-between frames between real frames.
-    public var frameGeneration: Bool = false
-    /// Output frames per real frame while frame generation is on (2 ... 4).
-    public var frameGenRate: Int = 2
 
     public init() {}
 
@@ -112,7 +105,6 @@ public struct ControlSettings: Equatable, Codable {
         c.steerSensitivity = clamp(steerSensitivity, 0.4, 2.0)
         c.touchLookScale = clamp(touchLookScale, 0.002, 0.02)
         c.stickLookSpeed = clamp(stickLookSpeed, 0.8, 8.0)
-        c.frameGenRate = min(max(frameGenRate, 2), 4)
         return c
     }
 
