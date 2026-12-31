@@ -1,6 +1,8 @@
 import Foundation
 import SwiftUI
 import EmberGame
+import EmberCore
+import EmberRender
 
 /// Root overlay: title screen with the PS5 control legend, in-game HUD + touch controls,
 /// pause panel and the settings panel (sensitivity sliders, invert-Y, vibration).
@@ -22,7 +24,7 @@ struct GameOverlayView: View {
                 PauseView(engine: engine)
             }
             if !hud.started && showSettingsFromTitle {
-                SettingsSheet(hud: hud) {
+                SettingsSheet(hud: hud, engine: engine) {
                     showSettingsFromTitle = false
                 }
             }
@@ -362,7 +364,7 @@ private struct PauseView: View {
                 }
                 .frame(width: 300)
                 if showSettings {
-                    SettingsPanel(hud: engine.hud)
+                    SettingsPanel(hud: engine.hud, engine: engine)
                         .frame(width: 380)
                 }
             }
@@ -375,13 +377,14 @@ private struct PauseView: View {
 
 private struct SettingsSheet: View {
     @ObservedObject var hud: HudModel
+    let engine: GameEngine
     let onClose: () -> Void
 
     var body: some View {
         ZStack {
             Color.black.opacity(0.66).ignoresSafeArea()
             VStack(spacing: 12) {
-                SettingsPanel(hud: hud)
+                SettingsPanel(hud: hud, engine: engine)
                 Button(action: onClose) {
                     Text("DONE")
                         .font(.system(size: 16, weight: .heavy, design: .rounded))
@@ -403,6 +406,7 @@ private struct SettingsSheet: View {
 /// Sensitivity sliders and toggles, bound directly to the persisted settings.
 private struct SettingsPanel: View {
     @ObservedObject var hud: HudModel
+    let engine: GameEngine
 
     var body: some View {
         ScrollView {
@@ -463,6 +467,9 @@ private struct SettingsPanel: View {
             .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
 
             NeuralSettingsSection(model: hud.neural)
+                .padding(.top, 6)
+
+            WorldSettingsSection(engine: engine)
                 .padding(.top, 6)
 
             Button {
@@ -660,6 +667,92 @@ private struct NeuralSettingsSection: View {
                 Text(title).font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.88))
                 Spacer()
                 Text(String(format: format, value.wrappedValue * scale))
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
+            }
+            Slider(value: value, in: range).tint(accent)
+        }
+    }
+}
+
+/// Time of day, weather and post-processing toggles. Values live in the engine (not persisted).
+private struct WorldSettingsSection: View {
+    let engine: GameEngine
+    @State private var hours: Double = 17.2
+    @State private var speed: Double = 2
+    @State private var weather: WeatherKind = .clear
+    @State private var fx = RenderSettings()
+    private let accent = Color(red: 1.0, green: 0.54, blue: 0.16)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header("WORLD")
+            sliderRow("Time of day", value: Binding(
+                get: { hours },
+                set: { hours = $0; engine.setTimeOfDay(Float($0)) }
+            ), range: 0...23.99, text: String(format: "%02d:%02d", Int(hours) % 24, Int((hours - floor(hours)) * 60)))
+            sliderRow("Time speed (game minutes per second)", value: Binding(
+                get: { speed },
+                set: { speed = $0; engine.setTimeSpeed(minutesPerSecond: Float($0)) }
+            ), range: 0...60, text: speed < 0.05 ? "paused" : String(format: "%.1f", speed))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Weather").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.88))
+                Picker("Weather", selection: Binding(
+                    get: { weather },
+                    set: { weather = $0; engine.setWeather($0) }
+                )) {
+                    ForEach(WeatherKind.allCases, id: \.self) { w in Text(w.label).tag(w) }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            header("POST-PROCESSING")
+            fxToggle("Auto exposure (eye adaptation)", \.autoExposure)
+            fxToggle("Colour grading", \.colorGrading)
+            fxToggle("Motion blur", \.motionBlur)
+            fxToggle("Depth of field", \.depthOfField)
+            fxToggle("Lens flare", \.lensFlare)
+            fxToggle("Film grain", \.filmGrain)
+            fxToggle("Chromatic aberration", \.chromaticAberration)
+            fxToggle("Rain on lens", \.rainOverlay)
+
+            header("RENDERING FEATURES")
+            fxToggle("Contact shadows", \.contactShadows)
+            fxToggle("Parallax occlusion mapping", \.parallax)
+            fxToggle("Reflection probe", \.probes)
+            fxToggle("Volumetric street lights", \.volumetricLocal)
+            fxToggle("GPU-driven shadow culling", \.gpuCulling)
+        }
+        .onAppear {
+            hours = Double(engine.environment.hours)
+            speed = Double(engine.environment.minutesPerSecond)
+            weather = engine.environment.weather
+            fx = engine.renderSettings
+        }
+    }
+
+    private func header(_ t: String) -> some View {
+        Text(t)
+            .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
+            .foregroundStyle(.white.opacity(0.6))
+    }
+
+    private func fxToggle(_ title: String, _ key: WritableKeyPath<RenderSettings, Bool>) -> some View {
+        Toggle(isOn: Binding(
+            get: { fx[keyPath: key] },
+            set: { fx[keyPath: key] = $0; engine.renderSettings = fx }
+        )) {
+            Text(title).font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+        }
+        .toggleStyle(SwitchToggleStyle(tint: accent))
+    }
+
+    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, text: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.88))
+                Spacer()
+                Text(text)
                     .font(.system(size: 12, weight: .bold, design: .monospaced))
                     .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
             }

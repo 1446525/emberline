@@ -46,6 +46,22 @@ enum CharacterMeshBuilder {
     }
 
     static func build(body: CharacterBody, part: RigPart, layer: RigLayer, device: MTLDevice) -> StaticMesh? {
+        guard let data = buildData(body: body, part: part, layer: layer) else { return nil }
+        return MeshFactory.makeMesh(data, device: device)
+    }
+
+    /// Distance (m) beyond which characters use the simplified mesh.
+    static let lodDistance: Float = 40
+
+    /// Builds the near mesh and a vertex-clustered far mesh.
+    static func buildLOD(body: CharacterBody, part: RigPart, layer: RigLayer, device: MTLDevice) -> (near: StaticMesh, far: StaticMesh?)? {
+        guard let data = buildData(body: body, part: part, layer: layer), let near = MeshFactory.makeMesh(data, device: device) else { return nil }
+        let low = MeshSimplifier.simplify(data, cellSize: 0.05)
+        let far = low.indices.count < data.indices.count * 9 / 10 ? MeshFactory.makeMesh(low, device: device) : nil
+        return (near, far)
+    }
+
+    static func buildData(body: CharacterBody, part: RigPart, layer: RigLayer) -> MeshData? {
         var g = GeometryBuilder()
         let H = body.height
         let scale = H / 1.75
@@ -360,7 +376,7 @@ enum CharacterMeshBuilder {
         default:
             return nil
         }
-        return MeshFactory.makeMesh(g, device: device)
+        return g.isEmpty ? nil : g.mesh
     }
 
     static func descriptor(body: CharacterBody, layer: RigLayer, textures: TextureLibrary) -> MaterialDescriptor {

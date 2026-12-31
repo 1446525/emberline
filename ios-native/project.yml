@@ -73,5 +73,7 @@ targets:
         CODE_SIGN_STYLE: Automatic
         SWIFT_OPTIMIZATION_LEVEL: "-O"
         MTL_FAST_MATH: YES
+        # Ray-tracing and ICB culling kernels need a real GPU; the renderer falls back without them.
+        "EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*]": "RayTracing.metal GPUCulling.metal"
     scheme:
       gatherCoverageData: false

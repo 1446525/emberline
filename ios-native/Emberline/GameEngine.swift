@@ -20,6 +20,11 @@ final class GameEngine {
     private let session: GameSession
     private let renderer: Renderer?
     private let neural: NeuralRenderingEngine?
+    private let device: MTLDevice
+    /// `-gpuCapture`: writes one frame to Documents/Emberline-frame.gputrace (frame 180).
+    private let gpuCaptureRequested = ProcessInfo.processInfo.arguments.contains("-gpuCapture")
+    private var renderedFrames = 0
+    private var capturing = false
     private let controllerInput = ControllerInput()
     private var stepper = FixedStepper()
     private var lastTime: CFTimeInterval = 0
@@ -34,12 +39,25 @@ final class GameEngine {
     private var simFPSFrames = 0
     private var simFPSElapsed: CFTimeInterval = 0
     private var simFPS = 60
+    /// Time of day and weather (drives sun/moon, sky, fog, wetness, street lights).
+    private(set) var environment = EnvironmentClock(hours: 17.2, weather: .clear, minutesPerSecond: 2)
+
+    func setTimeOfDay(_ hours: Float) { environment.setHours(hours) }
+    func setTimeSpeed(minutesPerSecond: Float) { environment.minutesPerSecond = max(0, minutesPerSecond) }
+    func setWeather(_ w: WeatherKind) { environment.setWeather(w, immediate: false) }
+
+    /// Post-processing and feature toggles of the renderer.
+    var renderSettings: RenderSettings {
+        get { renderer?.settings ?? RenderSettings() }
+        set { renderer?.settings = newValue }
+    }
 
     func setMaxDisplayFPS(_ fps: Int) {
         neural?.maxDisplayFPS = max(60, fps)
     }
 
     init(device: MTLDevice, colorPixelFormat: MTLPixelFormat, sampleCount: Int) {
+        self.device = device
         let t0 = CACurrentMediaTime()
         let model = FixedCity.build()
         self.city = model
@@ -108,6 +126,15 @@ final class GameEngine {
         if targetFPS != lastPreferredFPS {
             lastPreferredFPS = targetFPS
             view.preferredFramesPerSecond = targetFPS
+        }
+
+        // Frame generation: the tick after a rendered frame presents the generated (or held)
+        // frame instead of rendering. The simulation clock is not advanced, so the next
+        // rendered frame carries the full elapsed time.
+        if let renderer, renderer.hasPendingPresent {
+            renderer.presentPending(in: view)
+            fpsFrames += 1
+            return
         }
 
         let now = CACurrentMediaTime()
@@ -205,12 +232,37 @@ final class GameEngine {
         guard let renderer else { return }
         let cam = session.camera
         let snapshot = session.snapshot(cameraEye: cam.eye)
-        renderer.draw(in: view, camera: cam, time: Float(now - startTime), snapshot: snapshot)
+        environment.step(dt: Float(dt))
+        renderedFrames += 1
+        if gpuCaptureRequested && renderedFrames == 180 { beginGPUCapture() }
+        defer { if capturing { MTLCaptureManager.shared().stopCapture(); capturing = false; NSLog("EMBERLINE native: GPU capture written") } }
+        renderer.draw(in: view, camera: cam, time: Float(now - startTime), snapshot: snapshot, environment: environment.state)
         // Publish the real overlay snapshot to the HUD at 4 Hz (the monitor itself throttles).
         if let neural {
             neural.noteSimulationFPS(Double(simFPS))
             let snap = neural.overlaySnapshot
             if snap != hud.neuralOverlay { hud.neuralOverlay = snap }
+        }
+    }
+
+    private func beginGPUCapture() {
+        let manager = MTLCaptureManager.shared()
+        guard manager.supportsDestination(.gpuTraceDocument),
+              let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            NSLog("EMBERLINE native: GPU trace capture unsupported (set MetalCaptureEnabled)")
+            return
+        }
+        let url = docs.appendingPathComponent("Emberline-frame.gputrace")
+        try? FileManager.default.removeItem(at: url)
+        let d = MTLCaptureDescriptor()
+        d.captureObject = device
+        d.destination = .gpuTraceDocument
+        d.outputURL = url
+        do {
+            try manager.startCapture(with: d)
+            capturing = true
+        } catch {
+            NSLog("EMBERLINE native: GPU capture failed: %@", "\(error)")
         }
     }
 

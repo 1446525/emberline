@@ -14,7 +14,7 @@ import VideoToolbox
 /// generated frames fill the gaps between rendered frames without adding more than one
 /// interpolation per rendered frame.
 final class NeuralFrameGeneration {
-    enum Backend: String { case none, videoToolbox, rife }
+    enum Backend: String { case none, videoToolbox, rife, motionWarp }
 
     struct Result {
         var backend: Backend = .none
@@ -37,13 +37,14 @@ final class NeuralFrameGeneration {
     private var vtStatusText = "not initialised"
 
     // RIFE state.
-    private var rifeW = 0
-    private var rifeH = 0
+    private(set) var rifeW = 0
+    private(set) var rifeH = 0
     private var rifeModel: MLModel?
     private var nextOutputs: [MLMultiArray] = []
     private var renderQueue = DispatchQueue(label: "emberline.frameGen", qos: .userInitiated)
     private var pending = false
     private(set) var lastGenerated: CVPixelBuffer?
+    private(set) var lastGeneratedTag = -1
     private var outputPool: [CVPixelBuffer] = []
 
     init(device: MTLDevice, modelURLs: [URL]) {
@@ -84,6 +85,14 @@ final class NeuralFrameGeneration {
         }
         if method == .auto || method == .rife {
             if let r = loadSmallestRife() { return r }
+        }
+        // GPU motion-vector warp in the renderer: always available, used directly or as the
+        // fallback when no model-based backend could start.
+        if method == .motionWarp || method == .auto || method == .rife {
+            let why = method == .motionWarp ? "" : " (fallback: \(statusText))"
+            activeBackend = .motionWarp
+            statusText = "GPU motion-vector warp" + why
+            return Result(backend: .motionWarp, statusText: statusText)
         }
         activeBackend = .none
         if statusText == "off" || statusText.isEmpty { statusText = "unavailable: no frame-generation backend" }
@@ -162,7 +171,7 @@ final class NeuralFrameGeneration {
     /// Asynchronously generates the intermediate frame between `previous` and `current`
     /// (both BGRA8, any size; they are resampled to the model size). Result appears in
     /// `takeGeneratedFrame()` on the main thread on a later tick.
-    func submit(previous: CVPixelBuffer, current: CVPixelBuffer, intensity: Int) {
+    func submit(previous: CVPixelBuffer, current: CVPixelBuffer, intensity: Int, tag: Int = 0) {
         guard activeBackend == .rife, let model = rifeModel, !pending else { return }
         pending = true
         let w = rifeW, h = rifeH
@@ -185,7 +194,7 @@ final class NeuralFrameGeneration {
                 }
             }
             DispatchQueue.main.async {
-                if let r = result { self.lastGenerated = r; self.generatedCount += 1; self.generatedTotal += 1 }
+                if let r = result { self.lastGenerated = r; self.lastGeneratedTag = tag }
                 self.pending = false
             }
         }
@@ -196,6 +205,18 @@ final class NeuralFrameGeneration {
         let f = lastGenerated
         lastGenerated = nil
         return f
+    }
+
+    /// Main thread: the generated frame for `tag`, only if the model has finished that pair.
+    func takeGeneratedFrame(tag: Int) -> CVPixelBuffer? {
+        guard lastGeneratedTag == tag else { return nil }
+        return takeGeneratedFrame()
+    }
+
+    /// Counts a generated frame that was actually presented (RIFE or GPU warp).
+    func notePresentedGenerated() {
+        generatedCount += 1
+        generatedTotal += 1
     }
 
     // MARK: - Core ML helpers (float16 [1,3,H,W], values in [-1,1])

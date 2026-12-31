@@ -24,7 +24,7 @@ enum NeuralGraphicsQuality: String, Codable, CaseIterable, Identifiable {
 }
 
 enum FrameGenMethod: String, Codable, CaseIterable, Identifiable {
-    case off, auto, videoToolbox, rife
+    case off, auto, videoToolbox, rife, motionWarp
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -32,6 +32,7 @@ enum FrameGenMethod: String, Codable, CaseIterable, Identifiable {
         case .auto: return "Auto (best available)"
         case .videoToolbox: return "VideoToolbox low-latency"
         case .rife: return "RIFE 4.25 Lite (Core ML)"
+        case .motionWarp: return "Motion-vector warp (GPU)"
         }
     }
 }

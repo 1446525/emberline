@@ -1,6 +1,7 @@
 import Foundation
 import Metal
 import QuartzCore
+import CoreVideo
 import EmberCore
 import EmberRender
 
@@ -33,7 +34,41 @@ extension NeuralRenderingEngine: NeuralRenderHooks {
         p.useDetail = decision.useNeuralDetail
         p.detailAmount = decision.detailAmount
         p.useAO = decision.ambientOcclusion
+        p.reflectionScale = decision.reflectionScale
+        p.shadowQuality = decision.shadowQuality
+        p.useRayTracing = decision.useRayTracing
+        if decision.useFrameGen {
+            switch decision.frameGenBackend {
+            case .rife where frameGen.rifeW > 0 && frameGen.rifeH > 0:
+                p.frameGen = .rife(modelWidth: frameGen.rifeW, modelHeight: frameGen.rifeH)
+            case .none:
+                p.frameGen = .off
+            default:
+                // VideoToolbox interpolation is not wired into the Metal path; the GPU warp runs instead.
+                p.frameGen = .motionWarp
+            }
+        }
         return p
+    }
+
+    /// Renderer hook: intensity cadence for frame generation.
+    func frameGenShouldGenerate() -> Bool {
+        frameGen.shouldGenerate(intensity: lastPresentedDecision?.frameGenIntensity ?? 0)
+    }
+
+    /// Renderer hook: run RIFE on a pair of rendered frames (model-sized BGRA buffers).
+    func frameGenSubmit(previous: CVPixelBufferRef, current: CVPixelBufferRef, tag: Int) {
+        frameGen.submit(previous: previous, current: current, intensity: lastPresentedDecision?.frameGenIntensity ?? 0, tag: tag)
+    }
+
+    /// Renderer hook: the RIFE result for `tag`, if it is ready.
+    func frameGenTakeGenerated(tag: Int) -> CVPixelBufferRef? {
+        frameGen.takeGeneratedFrame(tag: tag)
+    }
+
+    /// Renderer hook: a generated frame reached the display.
+    func frameGenDidPresentGenerated(rife: Bool) {
+        frameGen.notePresentedGenerated()
     }
 
     /// Renderer hook: the frame was committed. Record the real metrics.
