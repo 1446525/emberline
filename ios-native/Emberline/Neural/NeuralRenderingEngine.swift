@@ -32,6 +32,7 @@ final class NeuralRenderingEngine {
     /// Frame state shared with the renderer hooks (see NeuralRenderHook.swift).
     var lastPresentedDecision: NeuralFrameDecision?
     var lastSimFPS: Double = 60
+    var maxDisplayFPS: Int = 120
     var frameGenConfiguring = false
 
     init(device: MTLDevice, settingsModel: NeuralGraphicsModel, modelDirectory: URL?) {
@@ -103,7 +104,8 @@ final class NeuralRenderingEngine {
         // Dynamic quality (measured inputs come from the last published metrics).
         let m = monitor.metrics
         let decided = quality.update(now: now, requested: s.renderScale, dynamic: s.dynamicResolution && s.automaticQuality,
-                                     thermalAware: s.thermalAware, gpuMs: m.gpuMs, cpuMs: m.cpuMs, memoryMB: m.memoryMB)
+                                     thermalAware: s.thermalAware, gpuMs: m.gpuMs, cpuMs: m.cpuMs, memoryMB: m.memoryMB,
+                                     targetFPS: s.maxFPS, maxDisplayFPS: maxDisplayFPS)
         d.effectiveScale = decided.effectiveScale
         d.qualityReason = decided.reason
         let aspect = Float(max(requestedInternalSize.0, 1)) / Float(max(requestedInternalSize.1, 1))
