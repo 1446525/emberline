@@ -143,6 +143,9 @@ final class HudModel: ObservableObject {
     @Published var fps = 0
     @Published var info = HudInfo()
     @Published var errorMessage: String?
+    /// Neural graphics settings model (persisted) and live overlay snapshot.
+    let neural = NeuralGraphicsModel()
+    @Published var neuralOverlay = OverlaySnapshot()
     @Published var settings: ControlSettings {
         didSet {
             if settings != oldValue { ControlSettingsStore.save(settings) }

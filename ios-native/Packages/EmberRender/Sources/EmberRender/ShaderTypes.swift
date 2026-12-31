@@ -98,3 +98,32 @@ public struct VolumetricUniforms {
         self.screen = screen
     }
 }
+
+/// Neural pipeline parameters the app passes to the renderer each frame. The renderer never
+/// decides policy: the app's NeuralRenderingEngine computes these from the user's settings and
+/// the measured device state.
+public struct NeuralRenderParams {
+    public var internalWidth: Int = 0
+    public var internalHeight: Int = 0
+    public var useTemporalScale: Bool = false
+    public var useMetalFX: Bool = false
+    public var useDetail: Bool = false
+    public var detailAmount: Float = 0.25
+    public var useDenoise: Bool = false
+    public var denoiseStrength: Float = 0.35
+    public var useAO: Bool = false
+    public var reflectionScale: Float = 1.0
+    public var shadowQuality: Float = 1.0
+    public var useRayTracing: Bool = false
+    public var jitter: SIMD2<Float> = .zero
+    public init() {}
+}
+
+/// The renderer calls these hooks at fixed points of the frame. The app implements them
+/// with real GPU work; the renderer works without hooks (native resolution, no neural passes).
+public protocol NeuralRenderHooks: AnyObject {
+    /// Parameters for the frame being drawn. `drawableWidth/Height` are the view drawable size.
+    func neuralParams(drawableWidth: Int, drawableHeight: Int) -> NeuralRenderParams
+    /// Reports the real metrics of the frame that was just committed.
+    func neuralFramePresented(internalWidth: Int, internalHeight: Int, outputWidth: Int, outputHeight: Int, viewProjection: Mat4, useMetalFX: Bool, gpuSeconds: Double)
+}

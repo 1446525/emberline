@@ -19,6 +19,7 @@ final class GameEngine {
     private let city: CityModel
     private let session: GameSession
     private let renderer: Renderer?
+    private let neural: NeuralRenderingEngine?
     private let controllerInput = ControllerInput()
     private var stepper = FixedStepper()
     private var lastTime: CFTimeInterval = 0
@@ -37,9 +38,14 @@ final class GameEngine {
         self.session = GameSession(city: model, settings: ControlSettingsStore.load())
         let t1 = CACurrentMediaTime()
         do {
-            self.renderer = try Renderer(device: device, city: model, colorPixelFormat: colorPixelFormat, sampleCount: sampleCount)
+            let r = try Renderer(device: device, city: model, colorPixelFormat: colorPixelFormat, sampleCount: sampleCount)
+            let n = NeuralRenderingEngine(device: device, settingsModel: hud.neural, modelDirectory: NeuralModelLocator.bundledDirectory())
+            r.neuralHooks = n
+            self.renderer = r
+            self.neural = n
         } catch {
             self.renderer = nil
+            self.neural = nil
             hud.errorMessage = "The Metal renderer could not start: \(error)"
             NSLog("EMBERLINE native: renderer init FAILED: %@", "\(error)")
         }
@@ -157,6 +163,12 @@ final class GameEngine {
         let cam = session.camera
         let snapshot = session.snapshot(cameraEye: cam.eye)
         renderer.draw(in: view, camera: cam, time: Float(now - startTime), snapshot: snapshot)
+        // Publish the real overlay snapshot to the HUD at 4 Hz (the monitor itself throttles).
+        if let neural {
+            neural.noteSimulationFPS(Double(hud.fps))
+            let snap = neural.overlaySnapshot
+            if snap != hud.neuralOverlay { hud.neuralOverlay = snap }
+        }
     }
 
     /// Short status line for logs and the Simulator smoke test.

@@ -12,7 +12,7 @@ options:
   generateEmptyDirectories: true
 settings:
   base:
-    MARKETING_VERSION: "0.4.0"
+    MARKETING_VERSION: "0.5.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -36,11 +36,27 @@ targets:
       - path: Emberline
         excludes:
           - "Info.plist"
+          - "Models"
+          - "Models/**"
           - "Resources/Textures"
           - "Resources/Textures/**"
       - path: Emberline/Resources/Textures
         type: folder
         optional: true
+      - path: Emberline/Models/rife_192x320.mlpackage
+        buildPhase: resources
+      - path: Emberline/Models/rife_256x448.mlpackage
+        buildPhase: resources
+      - path: Emberline/Models/rife_320x576.mlpackage
+        buildPhase: resources
+      - path: Emberline/Models/rife_384x672.mlpackage
+        buildPhase: resources
+      - path: Emberline/Models/rife_448x768.mlpackage
+        buildPhase: resources
+      - path: Emberline/Models/rife_512x896.mlpackage
+        buildPhase: resources
+      - path: Emberline/Models/rife_576x1024.mlpackage
+        buildPhase: resources
     dependencies:
       - package: EmberCore
       - package: EmberWorld

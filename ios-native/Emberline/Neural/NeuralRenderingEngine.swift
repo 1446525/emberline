@@ -1,0 +1,204 @@
+import Foundation
+import Metal
+import MetalKit
+import QuartzCore
+import EmberCore
+import EmberRender
+
+/// Central coordinator of the on-device neural graphics pipeline.
+///
+/// The engine owns settings, capabilities, the model manager, temporal reconstruction,
+/// super-resolution/detail enhancement, denoising, frame generation, performance metrics and
+/// dynamic quality. The renderer asks it, once per frame, for the pipeline decision; after the
+/// frame is encoded the engine records real metrics. Everything runs locally; no network.
+final class NeuralRenderingEngine {
+    let device: MTLDevice
+    let settingsModel: NeuralGraphicsModel
+    let monitor = NeuralPerformanceMonitor()
+    let modelManager: NeuralModelManager
+    let temporal: NeuralTemporalReconstruction
+    let superResolution: NeuralSuperResolution
+    let denoiser: NeuralDenoiser
+    let motion: NeuralMotionEstimator
+    let occlusion = NeuralOcclusionHandler()
+    let quality = NeuralQualityController()
+    let frameGen: NeuralFrameGeneration
+    private(set) var capabilities = NeuralCapabilityReport()
+
+    private var lastSettings: NeuralGraphicsSettings
+    private var cachedDecision: NeuralFrameDecision?
+    private var lastDecisionKey = ""
+    private var frameGenConfigured = false
+    /// Frame state shared with the renderer hooks (see NeuralRenderHook.swift).
+    var lastPresentedDecision: NeuralFrameDecision?
+    var lastSimFPS: Double = 60
+    var frameGenConfiguring = false
+
+    init(device: MTLDevice, settingsModel: NeuralGraphicsModel, modelDirectory: URL?) {
+        self.device = device
+        self.settingsModel = settingsModel
+        self.lastSettings = settingsModel.settings
+        self.modelManager = NeuralModelManager(modelDirectory: modelDirectory)
+        self.temporal = NeuralTemporalReconstruction(device: device)
+        self.superResolution = NeuralSuperResolution(device: device)
+        self.superResolution.configure(device: device)
+        self.denoiser = NeuralDenoiser(device: device)
+        self.motion = NeuralMotionEstimator(device: device)
+        // Xcode compiles bundled .mlpackage files into .mlmodelc; accept both layouts.
+        let rifeURLs = modelDirectory.map { dir in
+            ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+                .filter { ($0.pathExtension == "mlpackage" || $0.pathExtension == "mlmodelc") && $0.lastPathComponent.hasPrefix("rife_") }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        } ?? []
+        self.frameGen = NeuralFrameGeneration(device: device, modelURLs: rifeURLs)
+        let cap = NeuralDeviceCapabilities.query(device: device, modelDirectory: modelDirectory)
+        self.capabilities = cap
+        settingsModel.capabilities = cap
+        configureFrameGeneration()
+    }
+
+    func configureFrameGeneration() {
+        let s = settingsModel.settings
+        let want = s.frameGeneration && s.frameGenIntensity > 0 && s.frameGenMethod != .off
+        if !want {
+            frameGen.configure(method: .off, intensity: 0)
+            capabilities.videoToolboxInterpolation = frameGen.activeBackend == .videoToolbox
+            return
+        }
+        // Configure off the main thread so model loading never stalls a frame.
+        scheduleFrameGenConfigure()
+    }
+
+    var requiresFrameGenReconfigure: Bool {
+        let s = settingsModel.settings
+        let want = s.frameGeneration && s.frameGenIntensity > 0 && s.frameGenMethod != .off
+        if want != (frameGen.activeBackend != .none) { return true }
+        if s.frameGenMethod == .off && frameGen.activeBackend != .none { return true }
+        return false
+    }
+
+    /// The pipeline decision for the next frame. Recomputed when settings change.
+    func decision(requestedInternalSize: (Int, Int), outputSize: (Int, Int), now: CFTimeInterval) -> NeuralFrameDecision {
+        let s = settingsModel.settings.clamped()
+        var d = NeuralFrameDecision()
+        d.settings = s
+        // Dynamic quality (measured inputs come from the last published metrics).
+        let m = monitor.metrics
+        let decided = quality.update(now: now, requested: s.renderScale, dynamic: s.dynamicResolution && s.automaticQuality,
+                                     thermalAware: s.thermalAware, gpuMs: m.gpuMs, cpuMs: m.cpuMs, memoryMB: m.memoryMB)
+        d.effectiveScale = decided.effectiveScale
+        d.qualityReason = decided.reason
+        let aspect = Float(max(requestedInternalSize.0, 1)) / Float(max(requestedInternalSize.1, 1))
+        let baseW = Float(outputSize.0), baseH = Float(outputSize.1)
+        // Effective internal size at the decided scale (rounded to even pixels).
+        var w = Int((baseW * d.effectiveScale).rounded())
+        var h = Int((baseH * d.effectiveScale).rounded())
+        w = max(2, w & ~1); h = max(2, h & ~1)
+        if aspect > 0 && w / h > 2 { w = h * 2 }
+        d.internalWidth = w; d.internalHeight = h
+        d.useTemporalUpscale = s.temporalUpscaling && d.effectiveScale < 0.999 && (temporal.isMetalFXAvailable || true)
+        d.useMetalFX = s.temporalUpscaling && s.upscaler == .metalFX && temporal.isMetalFXAvailable && d.effectiveScale < 0.999
+        d.useNeuralDetail = s.neuralDetailEnhancement && s.neuralSuperResolution && superResolution.isAvailable
+        d.useDenoise = s.neuralDenoising && denoiser.isAvailable
+        d.denoiseStrength = s.preset == .performance ? 0.25 : (s.preset == .quality ? 0.5 : 0.35)
+        d.detailAmount = s.preset == .performance ? 0.15 : (s.preset == .quality ? 0.35 : 0.25)
+        d.useFrameGen = s.frameGeneration && s.frameGenIntensity > 0 && frameGen.activeBackend != .none
+        d.frameGenIntensity = s.frameGenIntensity
+        d.frameGenBackend = frameGen.activeBackend
+        d.reflectionScale = s.reflectionQuality
+        d.shadowQuality = s.shadowQuality
+        d.ambientOcclusion = s.ambientOcclusion
+        d.useRayTracing = s.rayTracing && device.supportsRaytracing
+        d.adaptive = s.dynamicResolution && s.automaticQuality
+        cachedDecision = d
+        return d
+    }
+
+    /// Called after the main frame is committed and presented.
+    func frameDidPresent(now: CFTimeInterval, simFPS: Double, internalSize: (Int, Int), outputSize: (Int, Int), decision: NeuralFrameDecision) {
+        let m = monitor.publish(now: now, simFPS: simFPS, generated: frameGen.generatedCount,
+                                intensity: decision.frameGenIntensity,
+                                internalSize: internalSize, outputSize: outputSize,
+                                model: modelManager.activeModelName,
+                                upscaler: decision.useMetalFX ? "MetalFX Temporal" : (decision.effectiveScale < 0.999 ? "Bilinear (fallback)" : "Native"),
+                                frameGen: decision.useFrameGen ? "\(decision.frameGenBackend.rawValue) (\(frameGen.statusText))" : "off",
+                                active: decision.useFrameGen)
+        if let m = m {
+            settingsModel.capabilities.rifeStatus = frameGen.statusText
+            settingsModel.capabilities.rifeModelCount = frameGen.availableModelSizes.count
+            settingsModel.capabilities.metalFXStatus = temporal.statusText
+            settingsModel.capabilities.rayTracingStatus = device.supportsRaytracing ? "Metal 3 hardware ray tracing" : "unsupported (SSR)"
+            settingsModel.objectWillChange.send()
+            _ = m
+        }
+    }
+
+    /// Real overlay snapshot for the SwiftUI overlay.
+    var overlaySnapshot: OverlaySnapshot {
+        let m = monitor.metrics
+        let d = cachedDecision
+        return OverlaySnapshot(
+            renderFPS: m.renderFPS, presentedFPS: m.presentedFPS, simFPS: m.simulationFPS,
+            generatedFrames: m.generatedFrames, frameGenPercent: m.frameGenPercent,
+            gpuMs: m.gpuMs, cpuMs: m.cpuMs, neuralMs: m.neuralMs,
+            internalW: m.internalWidth, internalH: m.internalHeight,
+            outputW: m.outputWidth, outputH: m.outputHeight,
+            model: m.neuralModel, upscaler: m.upscalerMethod, frameGenMethod: m.frameGenMethod,
+            memoryMB: m.memoryMB, thermal: m.thermalState,
+            qualityReason: d?.qualityReason ?? "—",
+            effectiveScale: d?.effectiveScale ?? 0,
+            frameGenActive: m.frameGenActive,
+            denoise: d?.useDenoise ?? false,
+            detail: d?.useNeuralDetail ?? false,
+            rayTracing: d?.useRayTracing ?? false
+        )
+    }
+}
+
+struct NeuralFrameDecision {
+    var settings = NeuralGraphicsSettings()
+    var effectiveScale: Float = 1
+    var qualityReason: String = ""
+    var internalWidth: Int = 0
+    var internalHeight: Int = 0
+    var useTemporalUpscale = false
+    var useMetalFX = false
+    var useNeuralDetail = false
+    var useDenoise = false
+    var denoiseStrength: Float = 0.35
+    var detailAmount: Float = 0.25
+    var useFrameGen = false
+    var frameGenIntensity = 0
+    var frameGenBackend: NeuralFrameGeneration.Backend = .none
+    var reflectionScale: Float = 0.7
+    var shadowQuality: Float = 0.75
+    var ambientOcclusion = true
+    var useRayTracing = false
+    var adaptive = true
+}
+
+struct OverlaySnapshot: Equatable {
+    var renderFPS: Double = 0
+    var presentedFPS: Double = 0
+    var simFPS: Double = 60
+    var generatedFrames: Int = 0
+    var frameGenPercent: Int = 0
+    var gpuMs: Double = 0
+    var cpuMs: Double = 0
+    var neuralMs: Double = 0
+    var internalW: Int = 0
+    var internalH: Int = 0
+    var outputW: Int = 0
+    var outputH: Int = 0
+    var model: String = "—"
+    var upscaler: String = "—"
+    var frameGenMethod: String = "—"
+    var memoryMB: Double = 0
+    var thermal: String = "—"
+    var qualityReason: String = "—"
+    var effectiveScale: Float = 0
+    var frameGenActive: Bool = false
+    var denoise: Bool = false
+    var detail: Bool = false
+    var rayTracing: Bool = false
+}

@@ -134,7 +134,8 @@ fragment SceneOut ember_scene_fragment(SceneInOut in [[stage_in]],
                                      texture2d<float> normalTex [[texture(1)]],
                                      texture2d<float> emissiveTex [[texture(2)]],
                                      depth2d<float> shadowMap [[texture(3)]],
-                                     texture2d<float> ormTex [[texture(4)]]) {
+                                     texture2d<float> ormTex [[texture(4)]],
+                                     texture2d<float> aoTex [[texture(5)]]) {
     constexpr sampler texSampler(address::repeat, filter::linear, mip_filter::linear, max_anisotropy(8));
     constexpr sampler shadowSampler(address::clamp_to_edge, filter::linear, compare_func::less_equal);
 
@@ -153,9 +154,12 @@ fragment SceneOut ember_scene_fragment(SceneInOut in [[stage_in]],
     float ao = 1.0;
     float roughness = clamp(draw.pbr.z, 0.04, 1.0);
     float metallic = clamp(draw.pbr.w, 0.0, 1.0);
+    // Screen-space neural AO computed from the previous frame's G-buffer (one frame lag).
+    float ssao = aoTex.sample(texSampler, in.uv).r;
+    ao *= mix(1.0, ssao, clamp(draw.extra.z > 0.0 ? 1.0 : 0.0, 0.0, 1.0));
     if (draw.extra.w > 0.5) {
         float3 orm = ormTex.sample(texSampler, uv).rgb;
-        ao = mix(1.0, orm.r, clamp(draw.extra.z, 0.0, 1.0));
+        ao = min(ao, mix(1.0, orm.r, clamp(draw.extra.z, 0.0, 1.0)));
         roughness = clamp(draw.pbr.z * orm.g, 0.04, 1.0);
         metallic = clamp(draw.pbr.w + orm.b, 0.0, 1.0);
     }
@@ -565,4 +569,160 @@ fragment float4 ember_bloom_composite(PostOut in [[stage_in]],
     color *= vig;
     color = ember_aces(color);
     return float4(color, 1.0);
+}
+
+// ===== Neural graphics passes =====
+
+// Motion-vector estimator: reconstructs the screen-space motion of each internal-resolution
+// pixel from its depth and the previous frame's view-projection. Output: rg32Float in pixels
+// (x, y), a = 1 when the reprojection is inside the screen and on a surface (valid history),
+// 0 otherwise. Used by the MetalFX temporal scaler and the denoiser.
+struct MotionUniforms {
+    float4x4 invCurrentViewProjection;   // inverse of the current frame's view-projection
+    float4x4 prevViewProjection;         // previous frame's view-projection
+    float4 scissor;                      // xy = internal size, z = valid, w = 0
+};
+
+static inline float3 ember_world_from_clip(float4x4 invVP, float2 ndc, float depth) {
+    float4 w = invVP * float4(ndc, depth, 1.0);
+    return w.xyz / max(w.w, 1e-6);
+}
+
+kernel void ember_neural_motion(texture2d<float, access::read> depthTex [[texture(0)]],
+                                texture2d<float, access::write> motionTex [[texture(1)]],
+                                constant MotionUniforms &m [[buffer(0)]],
+                                uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= depthTex.get_width() || gid.y >= depthTex.get_height()) { return; }
+    float depth = depthTex.read(gid).r;
+    float2 size = float2(depthTex.get_width(), depthTex.get_height());
+    float2 uv = (float2(gid) + 0.5) / size;
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float3 world = ember_world_from_clip(m.invCurrentViewProjection, ndc, depth);
+    float4 prevClip = m.prevViewProjection * float4(world, 1.0);
+    if (prevClip.w <= 1e-4) {
+        motionTex.write(float4(0.0, 0.0, 0.0, 0.0), gid);
+        return;
+    }
+    float2 prevNdc = prevClip.xy / prevClip.w;
+    float2 prevUv = float2(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+    // Motion of the pixel from the previous frame to the current frame, in pixels.
+    float2 motionPx = (uv - prevUv) * size;
+    float valid = (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) ? 1.0 : 0.0;
+    float len = length(motionPx);
+    if (len > size.x * 0.5) { valid = 0.0; motionPx = float2(0.0); }
+    motionTex.write(float4(motionPx, 0.0, valid), gid);
+}
+
+// Neural detail reconstruction: contrast-adaptive sharpening (edge-stopping luma sharpen with
+// a 3x3 Laplacian and coring on noise). `amount` 0...1 comes from the quality preset.
+kernel void ember_neural_detail(texture2d<float, access::sample> src [[texture(0)]],
+                                texture2d<float, access::write> dst [[texture(1)]],
+                                constant float4 &params [[buffer(0)]],
+                                uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) { return; }
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float2 texel = 1.0 / float2(dst.get_width(), dst.get_height());
+    float2 uv = (float2(gid) + 0.5) * texel;
+    float3 c = src.sample(s, uv).rgb;
+    float amount = params.x;
+    if (amount <= 0.001) { dst.write(float4(c, 1.0), gid); return; }
+    float3 n = src.sample(s, uv + float2(0.0, -texel.y)).rgb;
+    float3 so = src.sample(s, uv + float2(0.0, texel.y)).rgb;
+    float3 w = src.sample(s, uv + float2(-texel.x, 0.0)).rgb;
+    float3 e = src.sample(s, uv + float2(texel.x, 0.0)).rgb;
+    float3 laplacian = (n + so + w + e) - 4.0 * c;
+    // Coring: ignore detail below a small threshold so noise is not amplified.
+    float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float edge = abs(dot(laplacian, float3(0.2126, 0.7152, 0.0722)));
+    float core = smoothstep(0.004, 0.03, edge);
+    // Limit sharpening so large edges cannot overshoot (clamp to local min/max).
+    float3 mn = min(min(n, so), min(w, e));
+    float3 mx = max(max(n, so), max(w, e));
+    float3 outC = c - laplacian * (0.5 * amount) * core;
+    outC = clamp(outC, min(mn, c), max(mx, c));
+    // A little lift of local contrast around the mid tones for perceived detail.
+    float detail = dot(outC - c, float3(0.2126, 0.7152, 0.0722));
+    outC += detail * 0.35 * amount;
+    _ = lum;
+    dst.write(float4(max(outC, 0.0), 1.0), gid);
+}
+
+// Motion-aware temporal + bilateral denoiser. The input is the composited image in 0..1
+// (the caller converts from HDR before this pass and back after). Static pixels average with
+// the history (reduced weight where motion or edge energy is high); a 5-tap bilateral with
+// range sigma 0.045 does the spatial part.
+kernel void ember_neural_denoise(texture2d<float, access::sample> src [[texture(0)]],
+                                 texture2d<float, access::sample> hist [[texture(1)]],
+                                 texture2d<float, access::write> dst [[texture(2)]],
+                                 texture2d<float, access::read> motion [[texture(3)]],
+                                 constant float4 &params [[buffer(0)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) { return; }
+    constexpr sampler s(address::clamp_to_edge, filter::nearest);
+    float2 texel = 1.0 / float2(dst.get_width(), dst.get_height());
+    float2 uv = (float2(gid) + 0.5) * texel;
+    float3 c = src.sample(s, uv).rgb;
+    float strength = clamp(params.x, 0.0, 1.0);
+    if (strength <= 0.001) { dst.write(float4(c, 1.0), gid); return; }
+    // Spatial bilateral: 4 neighbours, range weight exp(-d2 / 2 sigma^2)
+    float sigma = 0.06;
+    float3 sum = c; float wsum = 1.0;
+    for (int i = 0; i < 4; i++) {
+        float2 off = float2(i == 0 ? -1.0 : (i == 1 ? 1.0 : 0.0), i == 2 ? -1.0 : (i == 3 ? 1.0 : 0.0)) * texel;
+        float3 n = src.sample(s, uv + off).rgb;
+        float3 d = n - c;
+        float w = exp(-dot(d, d) / (2.0 * sigma * sigma));
+        sum += n * w; wsum += w;
+    }
+    float3 spatial = sum / wsum;
+    // Temporal: history confidence from motion magnitude (pixels) and confidence channel.
+    float3 m = float4(motion.read(gid)).xyz;
+    float motionPx = length(m.xy);
+    float valid = m.z;
+    float motionW = exp(-motionPx * motionPx / (2.0 * 2.5 * 2.5));
+    float temporalW = valid * motionW * 0.5 * strength;
+    float3 h = hist.sample(s, uv).rgb;
+    float3 outC = mix(c, spatial, strength * 0.8);
+    outC = mix(outC, h, temporalW);
+    // Clamp temporal leak: never move more than a small neighbourhood radius from the input.
+    float3 lo = min(c, spatial); float3 hi = max(c, spatial);
+    outC = clamp(outC, lo - 0.03, hi + 0.03);
+    dst.write(float4(outC, 1.0), gid);
+}
+
+// Ambient occlusion: 8-tap horizon-based AO against the G-buffer depth (internal resolution).
+// Output is a single-channel AO factor in r (1 = no occlusion).
+kernel void ember_neural_ao(texture2d<float, access::read> gbuffer [[texture(0)]],
+                            texture2d<float, access::write> aoTex [[texture(1)]],
+                            constant float4 &params [[buffer(0)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= aoTex.get_width() || gid.y >= aoTex.get_height()) { return; }
+    float2 size = float2(aoTex.get_width(), aoTex.get_height());
+    float farPlane = params.y;
+    float radiusPx = params.x;
+    float depth = gbuffer.read(gid).a * farPlane;
+    if (depth >= farPlane * 0.999) { aoTex.write(float4(1.0, 1.0, 1.0, 1.0), gid); return; }
+    float occ = 0.0;
+    const int dirs = 8;
+    for (int i = 0; i < dirs; i++) {
+        float a = (float(i) + 0.5) * (6.2831853 / float(dirs));
+        float2 dir = float2(cos(a), sin(a));
+        float best = 0.0;
+        for (int k = 1; k <= 3; k++) {
+            float r = radiusPx * (float(k) / 3.0);
+            int2 p = int2(gid) + int2(round(dir * r));
+            if (p.x < 0 || p.y < 0 || p.x >= int(size.x) || p.y >= int(size.y)) { continue; }
+            float sd = gbuffer.read(uint2(p)).a * farPlane;
+            // Only nearer surfaces occlude; falloff with distance.
+            float diff = depth - sd;
+            if (diff > 0.02) {
+                float range = 1.0 - smoothstep(0.0, 1.5, diff);
+                best = max(best, range * (float(k) / 3.0));
+            }
+        }
+        occ += best;
+    }
+    occ /= float(dirs);
+    float ao = clamp(1.0 - occ * params.z, 0.0, 1.0);
+    aoTex.write(float4(ao, ao, ao, 1.0), gid);
 }

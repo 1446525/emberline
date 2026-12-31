@@ -88,6 +88,19 @@ struct GameOverlayView: View {
             .padding(.horizontal, 54)
             .padding(.top, 12)
 
+            if hud.neural.settings.performanceOverlay {
+                VStack {
+                    HStack {
+                        NeuralPerformanceOverlay(snapshot: hud.neuralOverlay)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 64)
+                .allowsHitTesting(false)
+            }
+
             // Prompt above the bottom edge.
             VStack {
                 Spacer()
@@ -449,6 +462,9 @@ private struct SettingsPanel: View {
             }
             .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
 
+            NeuralSettingsSection(model: hud.neural)
+                .padding(.top, 6)
+
             Button {
                 hud.resetSettings()
             } label: {
@@ -484,5 +500,188 @@ private struct SettingsPanel: View {
             Slider(value: value, in: range)
                 .tint(Color(red: 1.0, green: 0.54, blue: 0.16))
         }
+    }
+}
+
+
+/// Neural graphics settings: every control is bound to the persisted settings and drives the
+/// real pipeline (see NeuralRenderingEngine / Renderer).
+private struct NeuralSettingsSection: View {
+    @ObservedObject var model: NeuralGraphicsModel
+    private let accent = Color(red: 1.0, green: 0.54, blue: 0.16)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("NEURAL GRAPHICS")
+                .font(.system(size: 13, weight: .heavy, design: .rounded))
+                .kerning(2)
+                .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
+
+            // Presets
+            HStack(spacing: 6) {
+                ForEach(GraphicsPreset.allCases) { p in
+                    Button {
+                        model.setPreset(p)
+                    } label: {
+                        Text(p.title)
+                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            .foregroundStyle(model.settings.preset == p ? Color(red: 0.08, green: 0.06, blue: 0.05) : .white)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Capsule().fill(model.settings.preset == p ? accent : Color.white.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text("RENDERING QUALITY")
+                .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
+                .foregroundStyle(.white.opacity(0.6))
+
+            sliderRow("Internal render scale", value: Binding(
+                get: { Double(model.settings.renderScale) },
+                set: { model.settings.renderScale = Float($0) }
+            ), range: 0.5...1.0, format: "%.0f%%", scale: 100)
+
+            toggle("Dynamic resolution", $model.settings.dynamicResolution)
+            toggle("Temporal upscaling", $model.settings.temporalUpscaling)
+
+            picker("Upscaler", selection: $model.settings.upscaler, options: UpscalerChoice.allCases)
+            toggle("Neural super-resolution (detail)", $model.settings.neuralDetailEnhancement)
+            toggle("Neural denoising", $model.settings.neuralDenoising)
+            toggle("Ray tracing (hardware, hybrid)", $model.settings.rayTracing)
+
+            sliderRow("Reflection quality", value: Binding(
+                get: { Double(model.settings.reflectionQuality) },
+                set: { model.settings.reflectionQuality = Float($0) }
+            ), range: 0...1, format: "%.0f%%", scale: 100)
+
+            sliderRow("Shadow quality", value: Binding(
+                get: { Double(model.settings.shadowQuality) },
+                set: { model.settings.shadowQuality = Float($0) }
+            ), range: 0...1, format: "%.0f%%", scale: 100)
+
+            toggle("Ambient occlusion", $model.settings.ambientOcclusion)
+
+            Text("FRAME GENERATION")
+                .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
+                .foregroundStyle(.white.opacity(0.6))
+
+            toggle("Frame generation", $model.settings.frameGeneration)
+
+            sliderRow("Frame-generation intensity", value: Binding(
+                get: { Double(model.settings.frameGenIntensity) },
+                set: { model.settings.frameGenIntensity = Int($0.rounded()) }
+            ), range: 0...100, format: "%.0f%%")
+
+            picker("Frame-generation method", selection: $model.settings.frameGenMethod, options: FrameGenMethod.allCases)
+            picker("Frame-generation quality", selection: $model.settings.frameGenQuality, options: NeuralGraphicsQuality.allCases)
+            toggle("Motion-aware interpolation", $model.settings.motionAwareInterpolation)
+            toggle("Artifact correction", $model.settings.artifactCorrection)
+
+            Text("PERFORMANCE")
+                .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
+                .foregroundStyle(.white.opacity(0.6))
+
+            toggle("Performance overlay", $model.settings.performanceOverlay)
+            toggle("Automatic quality adjustment", $model.settings.automaticQuality)
+            toggle("Thermal-aware rendering", $model.settings.thermalAware)
+
+            if model.capabilities.supportsRayTracing == false || !model.capabilities.metalFXTemporal {
+                Text(capabilityNotes)
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+
+            Button {
+                model.reset()
+            } label: {
+                Text("RESET GRAPHICS TO DEFAULTS")
+                    .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 16).padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var capabilityNotes: String {
+        var lines: [String] = []
+        let c = model.capabilities
+        lines.append("Device: \(c.deviceName) · GPU cores: \(c.gpuCores)")
+        lines.append("Ray tracing: \(c.supportsRayTracing ? "supported" : "unsupported (SSR fallback)")")
+        lines.append("MetalFX temporal: \(c.metalFXTemporal ? "supported" : "unavailable (bilinear fallback)")")
+        lines.append("Frame generation: \(c.rifeStatus)")
+        if let modelInfo = c.notes.last { lines.append(modelInfo) }
+        return lines.joined(separator: "\n")
+    }
+
+    private func toggle(_ title: String, _ binding: Binding<Bool>) -> some View {
+        Toggle(isOn: binding) {
+            Text(title).font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+        }
+        .toggleStyle(SwitchToggleStyle(tint: accent))
+    }
+
+    private func picker<T: Hashable & Identifiable>(_ title: String, selection: Binding<T>, options: [T]) -> some View where T: RawRepresentable, T.RawValue == String {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.88))
+            Picker(title, selection: selection) {
+                ForEach(options) { o in Text(o.title).tag(o) }
+            }
+            .pickerStyle(.menu)
+            .tint(accent)
+        }
+    }
+
+    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String, scale: Double = 1) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.88))
+                Spacer()
+                Text(String(format: format, value.wrappedValue * scale))
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
+            }
+            Slider(value: value, in: range).tint(accent)
+        }
+    }
+}
+
+/// Real-time performance overlay. Every value comes from the NeuralPerformanceMonitor; values
+/// that cannot be measured are shown as "unavailable".
+private struct NeuralPerformanceOverlay: View {
+    let snapshot: OverlaySnapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            row("Render FPS", String(format: "%.1f", snapshot.renderFPS))
+            row("Presented FPS", String(format: "%.1f", snapshot.presentedFPS))
+            row("Simulation FPS", String(format: "%.0f", snapshot.simFPS))
+            row("Generated frames", "\(snapshot.generatedFrames)")
+            row("Frame-gen %", "\(snapshot.frameGenPercent)%")
+            row("GPU ms", String(format: "%.2f", snapshot.gpuMs))
+            row("CPU ms", String(format: "%.2f", snapshot.cpuMs))
+            row("Neural ms", snapshot.neuralMs > 0 ? String(format: "%.2f", snapshot.neuralMs) : "unavailable")
+            row("Internal", "\(snapshot.internalW)×\(snapshot.internalH)")
+            row("Output", "\(snapshot.outputW)×\(snapshot.outputH)")
+            row("Model", snapshot.model)
+            row("Upscaler", snapshot.upscaler)
+            row("Frame gen", snapshot.frameGenMethod)
+            row("Memory", String(format: "%.0f MB", snapshot.memoryMB))
+            row("Thermal", snapshot.thermal)
+            row("Quality", snapshot.qualityReason)
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.55)))
+    }
+
+    private func row(_ k: String, _ v: String) -> some View {
+        HStack(spacing: 8) {
+            Text(k).font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.white.opacity(0.6))
+            Spacer(minLength: 4)
+            Text(v).font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundStyle(.white.opacity(0.92))
+        }
+        .frame(minWidth: 200)
     }
 }

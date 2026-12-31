@@ -108,6 +108,33 @@ public struct Mat4: Equatable {
         m.c0 * v.x + m.c1 * v.y + m.c2 * v.z + m.c3 * v.w
     }
 
+    /// General 4x4 inverse (cofactor expansion). Returns identity for singular matrices.
+    public func inverse() -> Mat4 {
+        let a: [Float] = [c0.x, c0.y, c0.z, c0.w, c1.x, c1.y, c1.z, c1.w, c2.x, c2.y, c2.z, c2.w, c3.x, c3.y, c3.z, c3.w] // column-major
+        func A(_ r: Int, _ c: Int) -> Float { a[c * 4 + r] }
+        func det3(_ m: [Float]) -> Float {
+            m[0] * (m[4] * m[8] - m[7] * m[5]) - m[1] * (m[3] * m[8] - m[6] * m[5]) + m[2] * (m[3] * m[7] - m[6] * m[4])
+        }
+        func minor(_ r: Int, _ c: Int) -> Float {
+            var m: [Float] = []
+            for rr in 0..<4 where rr != r { for cc in 0..<4 where cc != c { m.append(A(rr, cc)) } }
+            return det3(m)
+        }
+        let det = A(0,0) * minor(0,0) - A(0,1) * minor(0,1) + A(0,2) * minor(0,2) - A(0,3) * minor(0,3)
+        if abs(det) < 1e-12 { return .identity }
+        let id = 1 / det
+        var inv = [Float](repeating: 0, count: 16)
+        for r in 0..<4 {
+            for c in 0..<4 {
+                let sign: Float = ((r + c) % 2 == 0) ? 1 : -1
+                // inverse[r][c] = cofactor(c, r) / det; stored column-major at inv[c*4 + r]
+                inv[c * 4 + r] = sign * minor(c, r) * id
+            }
+        }
+        return Mat4(Vec4(inv[0], inv[1], inv[2], inv[3]), Vec4(inv[4], inv[5], inv[6], inv[7]),
+                    Vec4(inv[8], inv[9], inv[10], inv[11]), Vec4(inv[12], inv[13], inv[14], inv[15]))
+    }
+
     /// Transforms a point (w = 1).
     public func transformPoint(_ p: Vec3) -> Vec3 {
         let r = self * Vec4(p.x, p.y, p.z, 1)

@@ -8,6 +8,9 @@
 import Foundation
 import Metal
 import MetalKit
+#if os(iOS)
+import MetalFX
+#endif
 import EmberCore
 import EmberWorld
 import EmberGame
@@ -43,6 +46,16 @@ public final class Renderer {
     private let samples: Int
     private let sunDir: Vec3
     private let shadowHalfExtent: Float = 70
+
+    /// Neural pipeline hooks, set by the app target. Optional: the renderer works without them.
+    public var neuralHooks: NeuralRenderHooks?
+
+    // Output stage targets (full drawable size).
+    private var compositePipelineLDR: MTLRenderPipelineState?
+    private var prevViewProjection: Mat4 = .identity
+    private var hasPrevFrame = false
+    private var jitterX: Float = 0
+    private var jitterY: Float = 0
 
     // Offscreen render targets, recreated when the drawable size changes.
     private var targetWidth = 0
@@ -143,6 +156,13 @@ public final class Renderer {
         self.brightPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_bright", pixelFormat: hdrFormat))
         self.blurPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_blur", pixelFormat: hdrFormat))
         self.compositePipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_composite", pixelFormat: colorPixelFormat))
+        // LDR HDR->tonemapped intermediate (used when the neural upscale stage is active).
+        let ldrDesc = MTLRenderPipelineDescriptor()
+        ldrDesc.label = "EmberNeuralComposite"
+        ldrDesc.vertexFunction = functions["ember_post_vertex"]
+        ldrDesc.fragmentFunction = functions["ember_bloom_composite"]
+        ldrDesc.colorAttachments[0].pixelFormat = colorPixelFormat
+        self.compositePipelineLDR = try device.makeRenderPipelineState(descriptor: ldrDesc)
         self.ssrPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssr_fragment", pixelFormat: hdrFormat))
         self.volumetricPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_volumetric_fragment", pixelFormat: hdrFormat))
 
@@ -172,6 +192,7 @@ public final class Renderer {
         var flash = GeometryBuilder()
         flash.addEllipsoid(center: Vec3(0, 0, 0), radii: Vec3(0.05, 0.05, 0.09), segments: 10, rings: 6)
         self.muzzleMesh = MeshFactory.makeMesh(flash, device: device)
+        buildNeuralPipelines(functions)
     }
 
     private static func makeDepthState(_ device: MTLDevice, compare: MTLCompareFunction, write: Bool) -> MTLDepthStencilState? {
@@ -183,10 +204,12 @@ public final class Renderer {
 
     // MARK: - Targets
 
-    private func ensureTargets(width: Int, height: Int) -> Bool {
-        if width == targetWidth && height == targetHeight && sceneResolved != nil { return true }
+    private func ensureTargets(width: Int, height: Int, outputWidth: Int, outputHeight: Int) -> Bool {
+        if width == targetWidth && height == targetHeight && outputWidth == outputTargetWidth && outputHeight == outputTargetHeight && sceneResolved != nil { return true }
         targetWidth = width
         targetHeight = height
+        outputTargetWidth = outputWidth
+        outputTargetHeight = outputHeight
 
         func make(_ label: String, format: MTLPixelFormat, w: Int, h: Int, samples: Int, usage: MTLTextureUsage, storage: MTLStorageMode) -> MTLTexture? {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: max(1, w), height: max(1, h), mipmapped: false)
@@ -201,7 +224,7 @@ public final class Renderer {
 
         let hdr: MTLPixelFormat = .rgba16Float
         guard let resolved = make("SceneResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
-              let depth = make("Depth", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
+              let depth = make("Depth", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget, .shaderRead], storage: .private),
               let gbuffer = make("GBufferResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let refl = make("Reflections", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let vol = make("Volumetrics", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
@@ -239,15 +262,29 @@ public final class Renderer {
               let outPass = view.currentRenderPassDescriptor,
               let commandBuffer = queue.makeCommandBuffer() else { return }
 
-        let width = Int(max(view.drawableSize.width, 1))
-        let height = Int(max(view.drawableSize.height, 1))
-        guard ensureTargets(width: width, height: height),
+        let outW = Int(max(view.drawableSize.width, 1))
+        let outH = Int(max(view.drawableSize.height, 1))
+        var np = NeuralRenderParams()
+        if let hooks = neuralHooks { np = hooks.neuralParams(drawableWidth: outW, drawableHeight: outH) }
+        var iw = outW, ih = outH
+        if np.internalWidth > 0 && np.internalHeight > 0 && np.useTemporalScale {
+            iw = min(np.internalWidth, outW); ih = min(np.internalHeight, outH)
+        }
+        let useNeural = np.useTemporalScale && (iw != outW || ih != outH)
+
+        guard ensureTargets(width: iw, height: ih, outputWidth: outW, outputHeight: outH),
               let resolved = sceneResolved, let depth = depthTarget,
               let gbuffer = gbufferResolved, let reflected = reflectionTarget, let volumetrics = volumetricTarget,
               let bloomA = bloomA, let bloomB = bloomB else { return }
 
-        let aspect = Float(width) / Float(height)
-        var frame = makeFrame(camera: camera, aspect: aspect, time: time)
+        let aspect = Float(iw) / Float(ih)
+        let jitter: SIMD2<Float> = (useNeural && np.useMetalFX) ? np.jitter : .zero
+        var frame = makeFrame(camera: camera, aspect: aspect, time: time, jitter: jitter)
+        let invCurrentVP = frame.viewProjection.inverse()
+        let prevVP = hasPrevFrame ? prevViewProjection : frame.viewProjection
+        lastJitterNDC = jitter
+        lastFrameInvVP = invCurrentVP
+        lastFramePrevVP = prevVP
         var reflUniforms = ReflectionUniforms()
         reflUniforms.params = SIMD4<Float>(1.0, ReflectionTrace.maxDistance, ReflectionTrace.thicknessBase, ReflectionTrace.thicknessScale)
         reflUniforms.screen = SIMD4<Float>(Float(reflected.width), Float(reflected.height), Renderer.farPlane, Float(ReflectionTrace.maxSteps))
@@ -256,7 +293,6 @@ public final class Renderer {
         volUniforms.phase = SIMD4<Float>(VolumetricLight.anisotropy, Float(VolumetricLight.steps), Renderer.farPlane, 0)
         volUniforms.screen = SIMD4<Float>(Float(volumetrics.width), Float(volumetrics.height), 0, 0)
 
-        // Gather dynamic draw items once per frame (builds meshes lazily).
         let vehicles = snapshot.vehicles.map { v -> (specIndex: Int, model: Mat4, paint: SIMD3<Float>, brake: Bool, emergency: Bool, flash: Bool) in
             (v.specIndex, v.model, v.paint, v.brakeLights, v.emergency, v.flash)
         }
@@ -264,7 +300,28 @@ public final class Renderer {
         characters.reserveCapacity(snapshot.characters.count)
         for c in snapshot.characters { characters.append((c.bodyIndex, c.root, c.parts)) }
 
-        // 1. Shadow map: static world, vehicles and characters.
+        // 2a. Neural ambient occlusion from the previous frame's G-buffer (runs before the
+        // scene pass overwrites it in this command buffer).
+        if np.useAO, let aoPipe = aoPipeline, let ao = ensureAO(width: iw, height: ih) {
+            aoTarget = ao
+            aoScale = 1
+            if let cenc = commandBuffer.makeComputeCommandEncoder() {
+                cenc.label = "NeuralAO"
+                cenc.setComputePipelineState(aoPipe)
+                cenc.setTexture(gbuffer, index: 0)
+                cenc.setTexture(ao, index: 1)
+                var aoParams = SIMD4<Float>(Float(max(6, min(iw, ih) / 90)), Renderer.farPlane, 0.9, 0)
+                cenc.setBytes(&aoParams, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+                let w = aoPipe.threadExecutionWidth, h = aoPipe.maxTotalThreadsPerThreadgroup / w
+                cenc.dispatchThreads(MTLSize(width: iw, height: ih, depth: 1), threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1))
+                cenc.endEncoding()
+            }
+        } else {
+            aoTarget = nil
+            aoScale = 0
+        }
+
+        // 1. Shadow map.
         let shadowPass = MTLRenderPassDescriptor()
         shadowPass.depthAttachment.texture = shadowTexture
         shadowPass.depthAttachment.loadAction = .clear
@@ -275,14 +332,8 @@ public final class Renderer {
             enc.setRenderPipelineState(shadowPipeline)
             enc.setDepthStencilState(shadowDepthState)
             enc.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-            for batch in staticBatches {
-                drawShadow(enc, mesh: batch.mesh, model: .identity)
-            }
-            for v in vehicles {
-                for (_, mesh) in vehicleMeshes(for: v.specIndex) {
-                    drawShadow(enc, mesh: mesh, model: v.model)
-                }
-            }
+            for batch in staticBatches { drawShadow(enc, mesh: batch.mesh, model: .identity) }
+            for v in vehicles { for (_, mesh) in vehicleMeshes(for: v.specIndex) { drawShadow(enc, mesh: mesh, model: v.model) } }
             for c in characters {
                 let body = characterBody(c.bodyIndex)
                 for part in c.parts {
@@ -294,14 +345,13 @@ public final class Renderer {
             enc.endEncoding()
         }
 
-        // 2. Scene pass into the HDR target (MSAA when available, resolved to sceneResolved).
+        // 2. Scene pass.
         let scenePass = MTLRenderPassDescriptor()
         scenePass.colorAttachments[0].loadAction = .clear
         scenePass.colorAttachments[0].clearColor = MTLClearColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1.0)
         scenePass.colorAttachments[0].storeAction = samples > 1 ? .multisampleResolve : .store
         scenePass.colorAttachments[0].texture = sceneMSAA ?? resolved
         scenePass.colorAttachments[0].resolveTexture = samples > 1 ? resolved : nil
-        // G-buffer: octahedral normal (rg), roughness (b), linear view depth / far (a).
         scenePass.colorAttachments[1].loadAction = .clear
         scenePass.colorAttachments[1].clearColor = MTLClearColor(red: 0.5, green: 0.5, blue: 0.0, alpha: 1.0)
         scenePass.colorAttachments[1].storeAction = samples > 1 ? .multisampleResolve : .store
@@ -309,7 +359,7 @@ public final class Renderer {
         scenePass.colorAttachments[1].resolveTexture = samples > 1 ? gbuffer : nil
         scenePass.depthAttachment.loadAction = .clear
         scenePass.depthAttachment.clearDepth = 1.0
-        scenePass.depthAttachment.storeAction = .dontCare
+        scenePass.depthAttachment.storeAction = .store
         scenePass.depthAttachment.texture = depth
 
         guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: scenePass) else {
@@ -330,30 +380,26 @@ public final class Renderer {
         enc.setRenderPipelineState(scenePipeline)
         enc.setDepthStencilState(sceneDepthState)
 
-        // Static world.
         for batch in staticBatches {
-            draw(enc, mesh: batch.mesh, descriptor: batch.material.descriptor(in: textures), model: .identity)
+            draw(enc, mesh: batch.mesh, descriptor: batch.material.descriptor(in: textures), model: .identity, ao: aoTarget, aoScale: aoScale)
         }
-        // Vehicles (per-spec mesh cache, tinted per vehicle).
         for v in vehicles {
             for (part, mesh) in vehicleMeshes(for: v.specIndex) {
                 let d = part.descriptor(paint: v.paint, brakeLights: v.brake, flash: v.flash, emergency: v.emergency, textures: textures)
-                draw(enc, mesh: mesh, descriptor: d, model: v.model)
+                draw(enc, mesh: mesh, descriptor: d, model: v.model, ao: aoTarget, aoScale: aoScale)
             }
         }
-        // Characters (per body/part/layer cache).
         for c in characters {
             let body = characterBody(c.bodyIndex)
             for part in c.parts {
                 guard let mesh = characterMesh(bodyIndex: c.bodyIndex, body: body, part: part.part, layer: part.layer) else { continue }
                 let d = CharacterMeshBuilder.descriptor(body: body, layer: part.layer, textures: textures)
-                draw(enc, mesh: mesh, descriptor: d, model: c.root * part.model)
+                draw(enc, mesh: mesh, descriptor: d, model: c.root * part.model, ao: aoTarget, aoScale: aoScale)
             }
         }
-        // First-person weapon and muzzle flash.
         if let w = snapshot.weapon {
             for (part, mesh) in weaponMeshes(for: w.weaponIndex) {
-                draw(enc, mesh: mesh, descriptor: part.descriptor(textures: textures), model: w.model)
+                draw(enc, mesh: mesh, descriptor: part.descriptor(textures: textures), model: w.model, ao: nil, aoScale: 0)
             }
             if w.muzzleFlash > 0.04, let muzzle = muzzleMesh {
                 let kind = WeaponCatalog.all[((w.weaponIndex % WeaponCatalog.count) + WeaponCatalog.count) % WeaponCatalog.count].kind
@@ -363,13 +409,12 @@ public final class Renderer {
                 let d = MaterialDescriptor(albedo: textures.white, normal: nil, emissive: textures.white,
                                            baseColor: SIMD4<Float>(1.0, 0.72, 0.32, 1), roughness: 0.5, metallic: 0,
                                            hasAlbedo: false, hasNormal: false, emissiveStrength: 5.0 + 9.0 * flash)
-                draw(enc, mesh: muzzle, descriptor: d, model: m)
+                draw(enc, mesh: muzzle, descriptor: d, model: m, ao: nil, aoScale: 0)
             }
         }
         enc.endEncoding()
 
-        // 2b. Ray-traced reflections at half resolution: one reflection ray per pixel marched
-        // against the G-buffer depth and coloured from the resolved HDR scene.
+        // 2b. Reflections.
         if let enc = postEncoder(commandBuffer, target: reflected, label: "Reflections") {
             enc.setRenderPipelineState(ssrPipeline)
             enc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -379,10 +424,7 @@ public final class Renderer {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         }
-
-        // 2c. Volumetric lighting at half resolution: each pixel marches its view ray from the
-        // eye to the scene depth through height fog, sampling the sun shadow map at every
-        // step, so air in shadow scatters nothing and lit air forms visible light shafts.
+        // 2c. Volumetrics.
         if let enc = postEncoder(commandBuffer, target: volumetrics, label: "Volumetrics") {
             enc.setRenderPipelineState(volumetricPipeline)
             enc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -393,13 +435,11 @@ public final class Renderer {
             enc.endEncoding()
         }
 
-        let halfW = Float(max(bloomA.width, 1))
-        let halfH = Float(max(bloomA.height, 1))
+        let halfW = Float(max(bloomA.width, 1)), halfH = Float(max(bloomA.height, 1))
         var post = PostUniforms()
         post.params = SIMD4<Float>(1.05, 0.85, 0, 0)
         post.params2 = SIMD4<Float>(1.0, 0.6, aspect, 0.28)
 
-        // 3. Bloom bright pass: sceneResolved -> bloomA.
         if let enc = postEncoder(commandBuffer, target: bloomA, label: "BloomBright") {
             enc.setRenderPipelineState(brightPipeline)
             enc.setFragmentTexture(resolved, index: 0)
@@ -407,9 +447,7 @@ public final class Renderer {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         }
-        // 4. Horizontal blur: bloomA -> bloomB.
-        post.params.z = 1.0 / halfW
-        post.params.w = 0.0
+        post.params.z = 1.0 / halfW; post.params.w = 0.0
         if let enc = postEncoder(commandBuffer, target: bloomB, label: "BloomBlurH") {
             enc.setRenderPipelineState(blurPipeline)
             enc.setFragmentTexture(bloomA, index: 0)
@@ -417,9 +455,7 @@ public final class Renderer {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         }
-        // 5. Vertical blur: bloomB -> bloomA.
-        post.params.z = 0.0
-        post.params.w = 1.0 / halfH
+        post.params.z = 0.0; post.params.w = 1.0 / halfH
         if let enc = postEncoder(commandBuffer, target: bloomA, label: "BloomBlurV") {
             enc.setRenderPipelineState(blurPipeline)
             enc.setFragmentTexture(bloomB, index: 0)
@@ -427,25 +463,264 @@ public final class Renderer {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         }
-        // 6. Composite into the drawable: reflections + volumetric light + bloom + tonemap + vignette.
-        outPass.colorAttachments[0].loadAction = .dontCare
-        outPass.colorAttachments[0].storeAction = .store
-        guard let out = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) else {
-            commandBuffer.commit()
-            return
-        }
-        out.label = "Composite"
-        out.setRenderPipelineState(compositePipeline)
-        out.setFragmentTexture(resolved, index: 0)
-        out.setFragmentTexture(bloomA, index: 1)
-        out.setFragmentTexture(reflected, index: 2)
-        out.setFragmentTexture(volumetrics, index: 3)
-        out.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
-        out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        out.endEncoding()
 
+        // 6. Composite.
+        if useNeural, let ldr = ensureLDR(width: iw, height: ih), let compLDR = compositePipelineLDR, let final = ensureFinal(width: outW, height: outH) {
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = ldr
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+            if let cenc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
+                cenc.label = "CompositeLDR"
+                cenc.setRenderPipelineState(compLDR)
+                cenc.setFragmentTexture(resolved, index: 0)
+                cenc.setFragmentTexture(bloomA, index: 1)
+                cenc.setFragmentTexture(reflected, index: 2)
+                cenc.setFragmentTexture(volumetrics, index: 3)
+                cenc.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
+                cenc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                cenc.endEncoding()
+            }
+            neuralOutputStage(commandBuffer: commandBuffer, np: np, ldr: ldr, final: final, depth: depth, gbuffer: gbuffer)
+            // Present: copy the neural output stage into the drawable.
+            blitCopy(commandBuffer: commandBuffer, from: final, to: drawable.texture)
+        } else {
+            outPass.colorAttachments[0].loadAction = .dontCare
+            outPass.colorAttachments[0].storeAction = .store
+            // When the drawable is larger than the internal composite, the plain composite path
+            // only runs at native size (useNeural is false at native size).
+            if let out = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) {
+                out.label = "Composite"
+                out.setRenderPipelineState(compositePipeline)
+                out.setFragmentTexture(resolved, index: 0)
+                out.setFragmentTexture(bloomA, index: 1)
+                out.setFragmentTexture(reflected, index: 2)
+                out.setFragmentTexture(volumetrics, index: 3)
+                out.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
+                out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                out.endEncoding()
+            }
+        }
+
+        // Read the real GPU frame time from the command buffer's own timestamps.
+        let useMTLFX = useNeural && np.useMetalFX
+        commandBuffer.addCompletedHandler { [weak self] cb in
+            let gpu = cb.gpuEndTime > cb.gpuStartTime ? cb.gpuEndTime - cb.gpuStartTime : 0
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.lastGPUSeconds = gpu
+                self.neuralHooks?.neuralFramePresented(internalWidth: iw, internalHeight: ih, outputWidth: outW, outputHeight: outH,
+                                                       viewProjection: frame.viewProjection, useMetalFX: useMTLFX, gpuSeconds: gpu)
+            }
+        }
+        prevViewProjection = frame.viewProjection
+        hasPrevFrame = true
         commandBuffer.present(drawable)
         commandBuffer.commit()
+    }
+
+    /// MetalFX temporal upscale (or resample fallback) into `final`, then the detail pass.
+    private func neuralOutputStage(commandBuffer: MTLCommandBuffer, np: NeuralRenderParams, ldr: MTLTexture, final: MTLTexture, depth: MTLTexture, gbuffer: MTLTexture) {
+        var motionTex: MTLTexture?
+        if hasPrevFrame { motionTex = encodeMotion(commandBuffer: commandBuffer, depth: depth, invVP: lastFrameInvVP, prevVP: lastFramePrevVP) }
+        if np.useMetalFX, let m = motionTex, encodeMetalFX(commandBuffer: commandBuffer, input: ldr, depth: depth, motion: m, output: final) {
+            // MetalFX wrote `final`.
+        } else {
+            encodeBilinear(commandBuffer: commandBuffer, from: ldr, to: final)
+        }
+        if np.useDetail, let detailPipe = detailPipeline, let scratch = ensureScratch(width: final.width, height: final.height) {
+            computePass(commandBuffer: commandBuffer, pipeline: detailPipe, input: final, output: scratch, label: "NeuralDetail", params: SIMD4<Float>(np.detailAmount, 0, 0, 0), width: final.width, height: final.height)
+            blitCopy(commandBuffer: commandBuffer, from: scratch, to: final)
+        }
+    }
+
+    private func computePass(commandBuffer: MTLCommandBuffer, pipeline: MTLComputePipelineState, input: MTLTexture, output: MTLTexture, label: String, params: SIMD4<Float>, width: Int, height: Int) {
+        guard let cenc = commandBuffer.makeComputeCommandEncoder() else { return }
+        cenc.label = label
+        cenc.setComputePipelineState(pipeline)
+        cenc.setTexture(input, index: 0)
+        cenc.setTexture(output, index: 1)
+        var p = params
+        cenc.setBytes(&p, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+        let w = pipeline.threadExecutionWidth, h = pipeline.maxTotalThreadsPerThreadgroup / w
+        cenc.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1))
+        cenc.endEncoding()
+    }
+
+    private func blitCopy(commandBuffer: MTLCommandBuffer, from src: MTLTexture, to dst: MTLTexture) {
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+        blit.copy(from: src, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: src.width, height: src.height, depth: 1),
+                  to: dst, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        blit.endEncoding()
+    }
+
+    // MARK: - Neural helpers
+
+    private var outputTargetWidth = 0
+    private var outputTargetHeight = 0
+    private var ldrIntermediate: MTLTexture?
+    private var ldrFinal: MTLTexture?
+    private var ldrScratch: MTLTexture?
+    private var aoTargetStorage: MTLTexture?
+    private var aoPipeline: MTLComputePipelineState?
+    private var detailPipeline: MTLComputePipelineState?
+    private var motionPipeline: MTLComputePipelineState?
+    private var metalFXScaler: AnyObject?
+    private var metalFXEnabled = false
+    private var metalFXHistoryValid = false
+    private var lastFrameInvVP: Mat4 = .identity
+    private var lastFramePrevVP: Mat4 = .identity
+    private var lastFrameTime: Float = 0
+    private var lastFrameDelta: Float = 1.0 / 60.0
+    private var lastJitterNDC: SIMD2<Float> = .zero
+    public private(set) var lastGPUSeconds: Double = 0
+
+    /// Matches `MotionUniforms` in Shaders.metal.
+    private struct MotionUniforms {
+        var invCurrentViewProjection: Mat4
+        var prevViewProjection: Mat4
+        var scissor: SIMD4<Float>
+    }
+
+    private func buildNeuralPipelines(_ functions: MTLLibrary) {
+        if let f = functions.makeFunction(name: "ember_neural_detail") { detailPipeline = try? device.makeComputePipelineState(function: f) }
+        if let f = functions.makeFunction(name: "ember_neural_motion") { motionPipeline = try? device.makeComputePipelineState(function: f) }
+        if let f = functions.makeFunction(name: "ember_neural_ao") { aoPipeline = try? device.makeComputePipelineState(function: f) }
+        #if os(iOS)
+        if #available(iOS 16.0, *) {
+            let d = MTLFXTemporalScalerDescriptor()
+            d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
+            d.colorTextureFormat = drawableFormat; d.depthTextureFormat = .depth32Float
+            d.motionTextureFormat = .rgba16Float; d.outputTextureFormat = drawableFormat
+            metalFXEnabled = d.supportsDevice(device)
+        }
+        #endif
+    }
+
+    private func makeTexture(_ label: String, format: MTLPixelFormat, width: Int, height: Int, usage: MTLTextureUsage, storage: MTLStorageMode = .private) -> MTLTexture? {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: max(1, width), height: max(1, height), mipmapped: false)
+        d.usage = usage
+        d.storageMode = storage
+        let t = device.makeTexture(descriptor: d)
+        t?.label = label
+        return t
+    }
+
+    private func ensureLDR(width: Int, height: Int) -> MTLTexture? {
+        if let l = ldrIntermediate, l.width == width, l.height == height { return l }
+        ldrIntermediate = makeTexture("LDREdge", format: drawableFormat, width: width, height: height, usage: [.renderTarget, .shaderRead])
+        return ldrIntermediate
+    }
+
+    private func ensureFinal(width: Int, height: Int) -> MTLTexture? {
+        if let f = ldrFinal, f.width == width, f.height == height { return f }
+        ldrFinal = makeTexture("NeuralFinal", format: drawableFormat, width: width, height: height, usage: [.shaderRead, .shaderWrite])
+        return ldrFinal
+    }
+
+    private func ensureScratch(width: Int, height: Int) -> MTLTexture? {
+        if let s = ldrScratch, s.width == width, s.height == height { return s }
+        ldrScratch = makeTexture("NeuralScratch", format: drawableFormat, width: width, height: height, usage: [.shaderRead, .shaderWrite])
+        return ldrScratch
+    }
+
+    private func ensureAO(width: Int, height: Int) -> MTLTexture? {
+        if let a = aoTargetStorage, a.width == width, a.height == height { return a }
+        aoTargetStorage = makeTexture("NeuralAO", format: .rgba8Unorm, width: width, height: height, usage: [.shaderRead, .shaderWrite])
+        return aoTargetStorage
+    }
+
+    private var aoTarget: MTLTexture? { aoTargetStorage }
+    private var aoScale: Float = 1.0
+
+    /// Motion vectors in input pixels from the current depth (current and previous VP).
+    private func encodeMotion(commandBuffer: MTLCommandBuffer, depth: MTLTexture, invVP: Mat4, prevVP: Mat4) -> MTLTexture? {
+        guard let pipe = motionPipeline else { return nil }
+        let w = depth.width, h = depth.height
+        guard let motion = makeTexture("Motion", format: .rgba16Float, width: w, height: h, usage: [.shaderRead, .shaderWrite]),
+              let cenc = commandBuffer.makeComputeCommandEncoder() else { return nil }
+        cenc.label = "NeuralMotion"
+        cenc.setComputePipelineState(pipe)
+        cenc.setTexture(depth, index: 0)
+        cenc.setTexture(motion, index: 1)
+        var m = MotionUniforms(invCurrentViewProjection: invVP, prevViewProjection: prevVP, scissor: SIMD4<Float>(Float(w), Float(h), 0, 0))
+        cenc.setBytes(&m, length: MemoryLayout<MotionUniforms>.stride, index: 0)
+        let tw = pipe.threadExecutionWidth, th = pipe.maxTotalThreadsPerThreadgroup / tw
+        cenc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
+        cenc.endEncoding()
+        return motion
+    }
+
+    /// MetalFX temporal upscale (LDR internal -> full-size output). Returns false and leaves the
+    /// caller to run the bilinear fallback when MetalFX is not available for this device/size.
+    private func encodeMetalFX(commandBuffer: MTLCommandBuffer, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, output: MTLTexture) -> Bool {
+        #if os(iOS)
+        guard #available(iOS 16.0, *), metalFXEnabled else { return false }
+        if let s = metalFXScaler as? MTLFXTemporalScaler,
+           s.inputWidth == input.width, s.inputHeight == input.height, s.outputWidth == output.width, s.outputHeight == output.height {
+            configureMetalFX(s, input: input, depth: depth, motion: motion, output: output)
+            s.encode(commandBuffer: commandBuffer)
+            return true
+        }
+        let d = MTLFXTemporalScalerDescriptor()
+        d.inputWidth = input.width; d.inputHeight = input.height
+        d.outputWidth = output.width; d.outputHeight = output.height
+        d.colorTextureFormat = input.pixelFormat
+        d.depthTextureFormat = depth.pixelFormat
+        d.motionTextureFormat = motion.pixelFormat
+        d.outputTextureFormat = output.pixelFormat
+        guard let s = d.makeTemporalScaler(device: device) else { return false }
+        metalFXScaler = s
+        metalFXHistoryValid = false
+        configureMetalFX(s, input: input, depth: depth, motion: motion, output: output)
+        s.encode(commandBuffer: commandBuffer)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    #if os(iOS)
+    @available(iOS 16.0, *)
+    private func configureMetalFX(_ s: MTLFXTemporalScaler, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, output: MTLTexture) {
+        s.colorTexture = input
+        s.depthTexture = depth
+        s.motionTexture = motion
+        s.outputTexture = output
+        // Motion vectors are in input pixels; the scaler wants UV-space motion.
+        s.motionVectorScaleX = Float(input.width)
+        s.motionVectorScaleY = Float(input.height)
+        // Cancel the sub-pixel jitter applied to the projection (NDC offset -> pixel offset).
+        s.jitterOffsetX = lastJitterNDC.x * 0.5 * Float(input.width)
+        s.jitterOffsetY = lastJitterNDC.y * 0.5 * Float(input.height)
+        s.isDepthReversed = false
+        s.isInputContentPropertiesEnabled = false
+        s.preExposure = 1.0
+        s.reset = !metalFXHistoryValid
+        s.fence = nil
+        metalFXHistoryValid = true
+    }
+    #endif
+
+    /// Bilinear upscale fallback (blit is a copy, not a filter): use the detail compute kernel
+    /// with amount 0 to resample to the output size, so a resized view still gets a full frame.
+    private func encodeBilinear(commandBuffer: MTLCommandBuffer, from src: MTLTexture, to dst: MTLTexture) {
+        if let pipe = detailPipeline, src.width != dst.width || src.height != dst.height {
+            var zero = SIMD4<Float>(0, 0, 0, 0)
+            if let cenc = commandBuffer.makeComputeCommandEncoder() {
+                cenc.label = "NeuralResample"
+                cenc.setComputePipelineState(pipe)
+                cenc.setTexture(src, index: 0)
+                cenc.setTexture(dst, index: 1)
+                cenc.setBytes(&zero, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+                let tw = pipe.threadExecutionWidth, th = pipe.maxTotalThreadsPerThreadgroup / tw
+                cenc.dispatchThreads(MTLSize(width: dst.width, height: dst.height, depth: 1), threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
+                cenc.endEncoding()
+            }
+            return
+        }
+        blitCopy(commandBuffer: commandBuffer, from: src, to: dst)
     }
 
     // MARK: - Encoders and draws
@@ -467,7 +742,7 @@ public final class Renderer {
         enc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount, indexType: .uint32, indexBuffer: mesh.indexBuffer, indexBufferOffset: 0)
     }
 
-    private func draw(_ enc: MTLRenderCommandEncoder, mesh: StaticMesh, descriptor d: MaterialDescriptor, model: Mat4) {
+    private func draw(_ enc: MTLRenderCommandEncoder, mesh: StaticMesh, descriptor d: MaterialDescriptor, model: Mat4, ao: MTLTexture?, aoScale: Float) {
         var draw = DrawUniforms(
             model: model,
             baseColor: d.baseColor,
@@ -482,6 +757,7 @@ public final class Renderer {
         enc.setFragmentTexture(d.normal ?? textures.white, index: 1)
         enc.setFragmentTexture(d.emissive ?? textures.black, index: 2)
         enc.setFragmentTexture(d.orm ?? textures.white, index: 4)
+        enc.setFragmentTexture(ao ?? textures.white, index: 5)
         enc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount, indexType: .uint32, indexBuffer: mesh.indexBuffer, indexBufferOffset: 0)
     }
 
@@ -530,10 +806,15 @@ public final class Renderer {
 
     // MARK: - Frame constants
 
-    private func makeFrame(camera: CameraState, aspect: Float, time: Float) -> FrameUniforms {
+    private func makeFrame(camera: CameraState, aspect: Float, time: Float, jitter: SIMD2<Float>) -> FrameUniforms {
         let fov = camera.fovYDegrees * Float.pi / 180
         let view = Mat4.lookAt(eye: camera.eye, target: camera.target, up: Vec3(0, 1, 0))
-        let proj = Mat4.perspective(fovYRadians: fov, aspect: aspect, near: 0.2, far: Renderer.farPlane)
+        var proj = Mat4.perspective(fovYRadians: fov, aspect: aspect, near: 0.2, far: Renderer.farPlane)
+        if jitter.x != 0 || jitter.y != 0 {
+            // Sub-pixel jitter in clip space: offset the projection translation terms.
+            proj.c2.x += jitter.x
+            proj.c2.y += jitter.y
+        }
         let tanHalf = ftan(fov * 0.5)
 
         var f = FrameUniforms()
