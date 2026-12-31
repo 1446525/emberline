@@ -13,22 +13,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and run EmberGame tests
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           cd ios-native/Packages
-          swift build --build-tests --product EmberGameTests-test-runner 2>&1 | tail -20
+          swift build --build-tests 2>&1 | tail -15
           BIN=$(swift build --show-bin-path)
-          ls "$BIN" | head -30
-          "$BIN/EmberGamePackageTests.xctest" 2>&1 > /tmp/dbg.log || true
-          grep -E "failed|error|XCTAssert|Test Case" /tmp/dbg.log | grep -v "passed" | head -60
-          echo '----- messages -----'
-          grep -B2 -A6 -E "failed" /tmp/dbg.log | head -800 > /tmp/out.txt || true
+          ls "$BIN" | grep -i test | head
+          RUNNER="$BIN/$(ls "$BIN" | grep -E 'PackageTests\.xctest$' | head -1)"
+          "$RUNNER" > /tmp/dbg.log 2>&1 || true
           tail -c 30000 /tmp/dbg.log > /tmp/out.txt
           python3 - <<'PY'
-          import json,os,urllib.request
+          import json,os,urllib.request,base64
           data=open('/tmp/out.txt','rb').read()
-          import base64
-          body=json.dumps({'message':'temp: dbg out '+os.environ['GITHUB_SHA'][:8],'content':base64.b64encode(data).decode(),'branch':'main'}).encode()
+          body=json.dumps({'message':'temp: dbg out','content':base64.b64encode(data).decode(),'branch':'main'}).encode()
           req=urllib.request.Request('https://api.github.com/repos/1446525/emberline/contents/.tmp-dbg.txt', data=body, headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'User-Agent':'ci','Content-Type':'application/json'})
           try:
               r=urllib.request.urlopen(req); print(r.status)
