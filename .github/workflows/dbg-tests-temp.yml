@@ -18,11 +18,11 @@ jobs:
         run: |
           set -euo pipefail
           rm -f .github/overlay.b64
-          DL=$(curl -sL --retry 5 "https://tmpfiles.org/wce2wdqkSlkB/sync-two.tar.gz" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -1)
+          DL=$(curl -sL --retry 5 "https://tmpfiles.org/wBexwXqC2yhd/sync-three.tar.gz" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -1)
           echo "dl: $DL"
           test -n "$DL"
-          curl -sL --retry 5 -o /tmp/sync-two.tar.gz "$DL"
-          tar -xzf /tmp/sync-two.tar.gz
+          curl -sL --retry 5 -o /tmp/sync-three.tar.gz "$DL"
+          tar -xzf /tmp/sync-three.tar.gz
           grep -c ScrollView ios-native/Emberline/GameOverlayView.swift
           grep -c "run(p, 1.2" ios-native/Packages/EmberGame/Tests/EmberGameTests/PlayerControllerTests.swift
           git status --short
