@@ -10,6 +10,7 @@
 ### Verified
 
 - Local repack of the v0.3.0 release IPA's `Payload/` with `package_ipa.py`: 71 entries, all 68 files with identical SHA-256 content, 0 extra-field bytes, flag bits 0, compressed sizes match, central directory 6,614 bytes, executable mode 0755, executable local-header CRC / sizes equal to the central directory, and `unzip -t` passes.
+- CI run [52873985850](https://github.com/1446525/emberline/actions/runs/52873985850) (commit `240829da`, dispatched with `release_tag=v0.3.1`): `core` passed, the `device` job built the app and packaged it with `tools/package_ipa.py`, and the `release` job published [release v0.3.1](https://github.com/1446525/emberline/releases/tag/v0.3.1) — `Emberline-native-unsigned.ipa` 21,278,153 bytes, SHA-256 `2478d65e75a327c7be7bd315b68fa7d373f7fde754f52756981d3fd77e1584ae`, `.sha256` and `build-device.log` (the Simulator job stayed queued). The downloaded IPA matches its checksum: 71 entries, 0 extra-field bytes, flag bits 0, central directory 6,614 bytes, executable mode 0755, local-header CRC / sizes equal to the central directory, 61 texture files, arm64 Mach-O executable, and 68 file contents identical to v0.3.0.
 
 ### Not verified / limits
 
