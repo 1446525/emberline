@@ -593,7 +593,7 @@ public final class Renderer {
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
             d.colorTextureFormat = drawableFormat; d.depthTextureFormat = .depth32Float
             d.motionTextureFormat = .rgba16Float; d.outputTextureFormat = drawableFormat
-            metalFXEnabled = d.supportsDevice(device)
+            metalFXEnabled = MTLFXTemporalScalerDescriptor.supportsDevice(device)
         }
         #endif
     }
@@ -670,6 +670,7 @@ public final class Renderer {
         d.depthTextureFormat = depth.pixelFormat
         d.motionTextureFormat = motion.pixelFormat
         d.outputTextureFormat = output.pixelFormat
+        d.isInputContentPropertiesEnabled = false
         guard let s = d.makeTemporalScaler(device: device) else { return false }
         metalFXScaler = s
         metalFXHistoryValid = false
@@ -695,7 +696,6 @@ public final class Renderer {
         s.jitterOffsetX = lastJitterNDC.x * 0.5 * Float(input.width)
         s.jitterOffsetY = lastJitterNDC.y * 0.5 * Float(input.height)
         s.isDepthReversed = false
-        s.isInputContentPropertiesEnabled = false
         s.preExposure = 1.0
         s.reset = !metalFXHistoryValid
         s.fence = nil
