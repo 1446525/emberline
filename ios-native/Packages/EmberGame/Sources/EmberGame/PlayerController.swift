@@ -186,16 +186,35 @@ public final class PlayerController {
         }
 
         // Push the player out of oriented building footprints and car bodies (circle vs box, XZ plane).
-        // Repeating the pass lets a player squeezed between a wall and a car slide free.
+        // The face with the smallest overlap is chosen, like OBB.pushCircle does: the X axis wins
+        // only when its overlap is strictly smaller, so a hit exactly on a box corner (equal overlap
+        // on both axes, e.g. walking straight into a 45-degree corner) always resolves on the Z axis.
+        // That tie-break is fixed, so the slide direction is the same on every platform. Repeating
+        // the pass lets a player squeezed between a wall and a car slide free.
+        func pushOut(_ box: OBB) {
+            let l = box.toLocalXZ(x, z)
+            let loX = -box.halfW - radius, hiX = box.halfW + radius
+            let loZ = -box.halfD - radius, hiZ = box.halfD + radius
+            if l.x <= loX || l.x >= hiX || l.y <= loZ || l.y >= hiZ { return }
+            let dl = l.x - loX, dr = hiX - l.x, dn = l.y - loZ, df = hiZ - l.y
+            let mx = min(dl, dr), mz = min(dn, df)
+            var lx = l.x, lz = l.y
+            if mx < mz {
+                lx = dl < dr ? loX : hiX
+            } else {
+                lz = dn < df ? loZ : hiZ
+            }
+            let w = box.toWorldXZ(lx, lz)
+            x = w.x
+            z = w.y
+        }
         for _ in 0..<3 {
             for box in colliders {
                 if box.top <= 0.25 { continue }
-                let res = box.pushCircle(x: x, z: z, radius: radius)
-                if res.hit { x = res.x; z = res.z }
+                pushOut(box)
             }
             for box in vehicles {
-                let res = box.pushCircle(x: x, z: z, radius: radius)
-                if res.hit { x = res.x; z = res.z }
+                pushOut(box)
             }
         }
         // A push from a car at the quay edge must not drop the player into the bay.
