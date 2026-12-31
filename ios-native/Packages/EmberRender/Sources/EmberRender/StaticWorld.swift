@@ -60,13 +60,16 @@ final class StaticWorld {
             let first = indices.count
             let base = vertices.count
             vertices.append(contentsOf: b.mesh.vertices)
-            indices.append(contentsOf: b.mesh.indices)
+            // Indices are rebased into the shared buffer, so every draw uses base vertex 0
+            // (base-vertex draws are not reliable on every Metal target, e.g. the Simulator).
+            let b32 = UInt32(base)
+            indices.append(contentsOf: b.mesh.indices.map { UInt32($0) + b32 })
             let casts: Bool
             switch b.material {
             case .decal, .water, .fountainWater, .lampGlow, .markingWhite, .markingYellow, .crosswalk: casts = false
             default: casts = true
             }
-            recs.append(Record(material: b.material, lod: b.lod, firstIndex: first, baseVertex: base,
+            recs.append(Record(material: b.material, lod: b.lod, firstIndex: first, baseVertex: 0,
                                indexCount: b.mesh.indices.count, bounds: b.bounds, castsShadow: casts))
         }
         guard !indices.isEmpty else { return nil }
@@ -120,7 +123,7 @@ final class StaticWorld {
         for i in idx {
             let r = records[i]
             enc.drawIndexedPrimitives(type: .triangle, indexCount: r.indexCount, indexType: .uint32, indexBuffer: indexBuffer,
-                                      indexBufferOffset: r.firstIndex * 4, instanceCount: 1, baseVertex: r.baseVertex, baseInstance: 0)
+                                      indexBufferOffset: r.firstIndex * 4)
         }
     }
 

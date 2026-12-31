@@ -95,7 +95,7 @@ jobs:
           xcrun simctl spawn "$UDID" log show --last 120s --style compact --predicate 'process == "Emberline"' > smoke.log 2>/dev/null || true
           grep -i -E "EMBERLINE native|error|fail|fault|metal|texture|assert" smoke.log | head -60 || true
           # Diagnostic variants with render features switched off (one screenshot each).
-          for V in motionBlur depthOfField probes lensFlare all; do
+          for V in all; do
             xcrun simctl terminate "$UDID" com.portcaligo.emberline.native || true
             sleep 2
             xcrun simctl launch "$UDID" com.portcaligo.emberline.native -autostart -disableFX "$V"
