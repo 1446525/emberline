@@ -32,7 +32,6 @@ final class NeuralRenderingEngine {
     /// Frame state shared with the renderer hooks (see NeuralRenderHook.swift).
     var lastPresentedDecision: NeuralFrameDecision?
     var lastSimFPS: Double = 60
-    var maxDisplayFPS: Int = 120
     var frameGenConfiguring = false
 
     init(device: MTLDevice, settingsModel: NeuralGraphicsModel, modelDirectory: URL?) {
@@ -95,13 +94,16 @@ final class NeuralRenderingEngine {
     /// The pipeline decision for the next frame. Recomputed when settings change.
     func decision(requestedInternalSize: (Int, Int), outputSize: (Int, Int), now: CFTimeInterval) -> NeuralFrameDecision {
         let s = settingsModel.settings.clamped()
+        if s.preset != lastSettings.preset || s.renderScale != lastSettings.renderScale || s.dynamicResolution != lastSettings.dynamicResolution {
+            quality.reset(scale: s.renderScale)
+        }
+        lastSettings = s
         var d = NeuralFrameDecision()
         d.settings = s
         // Dynamic quality (measured inputs come from the last published metrics).
         let m = monitor.metrics
         let decided = quality.update(now: now, requested: s.renderScale, dynamic: s.dynamicResolution && s.automaticQuality,
-                                     thermalAware: s.thermalAware, gpuMs: m.gpuMs, cpuMs: m.cpuMs, memoryMB: m.memoryMB,
-                                     targetFPS: s.maxFPS, maxDisplayFPS: maxDisplayFPS)
+                                     thermalAware: s.thermalAware, gpuMs: m.gpuMs, cpuMs: m.cpuMs, memoryMB: m.memoryMB)
         d.effectiveScale = decided.effectiveScale
         d.qualityReason = decided.reason
         let aspect = Float(max(requestedInternalSize.0, 1)) / Float(max(requestedInternalSize.1, 1))
@@ -112,8 +114,8 @@ final class NeuralRenderingEngine {
         w = max(2, w & ~1); h = max(2, h & ~1)
         if aspect > 0 && w / h > 2 { w = h * 2 }
         d.internalWidth = w; d.internalHeight = h
-        d.useTemporalUpscale = s.temporalUpscaling && d.effectiveScale < 0.999 && (temporal.isMetalFXAvailable || true)
-        d.useMetalFX = s.temporalUpscaling && s.upscaler == .metalFX && temporal.isMetalFXAvailable && d.effectiveScale < 0.999
+        d.useTemporalUpscale = s.temporalUpscaling && s.upscaler != .off && d.effectiveScale < 0.999
+        d.useMetalFX = d.useTemporalUpscale && s.upscaler == .metalFX && temporal.isMetalFXAvailable
         d.useNeuralDetail = s.neuralDetailEnhancement && s.neuralSuperResolution && superResolution.isAvailable
         d.useDenoise = s.neuralDenoising && denoiser.isAvailable
         d.denoiseStrength = s.preset == .performance ? 0.25 : (s.preset == .quality ? 0.5 : 0.35)

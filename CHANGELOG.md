@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-31 — neural output and preset fixes (native iOS)
+
+### Fixed
+
+- **Neural output:** the renderer now loads the detail, motion and ambient-occlusion shader functions before creating their compute pipelines. The linear upscale fallback renders the full output instead of copying only the smaller source rectangle, which left uninitialized magenta and black pixels.
+- **Output formats:** neural intermediates use linear RGBA16F textures. A render pass presents the finished image to the sRGB drawable, avoiding shader writes to sRGB textures.
+- **Graphics presets:** detail enhancement now runs at native resolution when enabled, and preset or render-scale changes immediately update the effective internal scale.
+- **Release version:** set the app version to 0.5.2 (build 2), because v0.5.1 was already published before this fix.
+
 ## 2026-12-31 — on-device neural graphics engine (native iOS)
 
 ### Added

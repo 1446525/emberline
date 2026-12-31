@@ -25,10 +25,10 @@ enum NeuralDeviceCapabilities {
             let desc = MTLFXTemporalScalerDescriptor()
             desc.inputWidth = 640; desc.inputHeight = 360
             desc.outputWidth = 1280; desc.outputHeight = 720
-            desc.colorTextureFormat = .bgra8Unorm
+            desc.colorTextureFormat = .rgba16Float
             desc.depthTextureFormat = .depth32Float
-            desc.motionTextureFormat = .rg32Float
-            desc.outputTextureFormat = .bgra8Unorm
+            desc.motionTextureFormat = .rgba16Float
+            desc.outputTextureFormat = .rgba16Float
             r.metalFXTemporal = MTLFXTemporalScalerDescriptor.supportsDevice(device)
             r.metalFXStatus = r.metalFXTemporal ? "MTLFXTemporalScaler supported" : "not supported"
         }
