@@ -61,7 +61,9 @@ enum FacadeTextures {
         }
     }
 
-    static func make(style: FacadeStyle, device: MTLDevice, loader: MTKTextureLoader) -> (albedo: MTLTexture, normal: MTLTexture?, emissive: MTLTexture)? {
+    static func make(style: FacadeStyle, device: MTLDevice, loader: MTKTextureLoader) -> (albedo: MTLTexture, normal: MTLTexture?, emissive: MTLTexture, height: MTLTexture?)? {
+        // Window openings (tile pixels) for the parallax height map: (rect, depth 0 = deepest).
+        var openings: [(CGRect, CGFloat)] = []
         let size = 1024
         let space = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
@@ -154,6 +156,7 @@ enum FacadeTextures {
                     let warm = hash2(bay, fl, r.seed + 5)
                     // Spandrel (opaque band at the floor edge).
                     fill(albedo, x0, y0, w, 44, shade(r.wall, 1.25))
+                    openings.append((CGRect(x: x0, y: y0 + 44, width: w, height: h - 44), 0.55))
                     if lit {
                         let wf = CGFloat(warm)
                         let c: (CGFloat, CGFloat, CGFloat) = (min(1, litColor.0), min(1, litColor.1 * (0.88 + wf * 0.2)), min(1, litColor.2 * (0.8 + wf * 0.3)))
@@ -211,6 +214,8 @@ enum FacadeTextures {
                     // Recess shadow at the top and left of the opening.
                     fill(albedo, wx, wy, winW, 8, (0, 0, 0), 0.35)
                     fill(albedo, wx, wy, 7, winH, (0, 0, 0), 0.25)
+                    openings.append((CGRect(x: wx - 14, y: wy - 20, width: winW + 28, height: winH + 22), 0.82))
+                    openings.append((CGRect(x: wx, y: wy, width: winW, height: winH), 0.0))
                     let lit = hash2(bay, fl, r.seed) < r.litChance
                     let warm = hash2(bay, fl, r.seed + 3)
                     if lit {
@@ -266,7 +271,27 @@ enum FacadeTextures {
             return nil
         }
         let normalTexture = makeNormalMap(from: albedo, loader: loader)
-        return (albedoTexture, normalTexture, emissiveTexture)
+        let heightTexture = makeHeightMap(openings: openings, size: s, loader: loader)
+        return (albedoTexture, normalTexture, emissiveTexture, heightTexture)
+    }
+
+    /// 256 x 256 height map for parallax occlusion mapping: wall = 1, window frames slightly
+    /// recessed, glass deepest. Drawn from the same window rectangles as the albedo tile.
+    private static func makeHeightMap(openings: [(CGRect, CGFloat)], size: CGFloat, loader: MTKTextureLoader) -> MTLTexture? {
+        let n = 256
+        let k = CGFloat(n) / size
+        guard let ctx = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(n))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: n, height: n))
+        for (rect, depth) in openings {
+            ctx.setFillColor(gray: depth, alpha: 1)
+            ctx.fill(CGRect(x: rect.minX * k, y: rect.minY * k, width: rect.width * k, height: rect.height * k))
+        }
+        guard let image = ctx.makeImage() else { return nil }
+        return try? loader.newTexture(cgImage: image, options: [.SRGB: false, .generateMipmaps: true, .allocateMipmaps: true])
     }
 
     /// Relative tint for the real brick texture so each brick style keeps its own colour.

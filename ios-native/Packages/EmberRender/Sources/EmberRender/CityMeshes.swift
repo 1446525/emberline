@@ -17,6 +17,10 @@ enum SceneMaterial: Hashable {
     case fountainStone, fountainWater
     case container(UInt8)
     case facade(FacadeStyle)
+    /// Galvanised steel (AC units, antennas, vents) and painted fire-escape iron.
+    case metalDetail, fireEscape
+    /// Blended road decals (oil, cracks, manholes, tyre marks) from the decal atlas.
+    case decal
 }
 
 extension SceneMaterial {
@@ -67,7 +71,10 @@ extension SceneMaterial {
         case .trimDark:
             return surface("concrete", tint: SIMD4<Float>(0.34, 0.33, 0.32, 1), roughness: 1.0, tiling: 1.5)
         case .storefront:
-            return solid(0.04, 0.07, 0.10, roughness: 0.08, metallic: 0.2, emissive: 0.0)
+            // Shop glass: dark by day, warm interior glow at night (night emissive boost).
+            var d = solid(0.04, 0.07, 0.10, roughness: 0.08, metallic: 0.2, emissive: 1.4)
+            d.emissiveColor = SIMD4<Float>(1.0, 0.78, 0.52, 1)
+            return d
         case .door:
             return surface("wood", tint: SIMD4<Float>(0.32, 0.20, 0.12, 1), roughness: 0.9, tiling: 1.0)
         case .awning(let i):
@@ -106,36 +113,177 @@ extension SceneMaterial {
         case .facade(let style):
             let pair = textures.facade(style)
             let glass = style == .glassDark || style == .glassBlue
-            return MaterialDescriptor(
+            var d = MaterialDescriptor(
                 albedo: pair.albedo, normal: pair.normal, emissive: pair.emissive,
                 baseColor: SIMD4<Float>(1, 1, 1, 1), roughness: glass ? 0.28 : 0.78, metallic: glass ? 0.25 : 0,
                 hasAlbedo: true, hasNormal: pair.normal != nil, emissiveStrength: 1.6
             )
+            d.height = pair.height
+            return d
+        case .metalDetail:
+            return detail("metal", tint: SIMD4<Float>(0.62, 0.64, 0.66, 1), roughness: 0.55, metallic: 0.4, tiling: 1.5)
+        case .fireEscape:
+            return detail("paint", tint: SIMD4<Float>(0.10, 0.10, 0.11, 1), roughness: 0.8, metallic: 0.3, tiling: 2.0, normalStrength: 0.6)
+        case .decal:
+            return MaterialDescriptor(albedo: textures.decalAtlas, normal: nil, emissive: nil, baseColor: SIMD4<Float>(1, 1, 1, 1), roughness: 0.6, metallic: 0, hasAlbedo: true, hasNormal: false, emissiveStrength: 0)
         }
     }
 }
 
-private struct LocalParts {
-    var builders: [SceneMaterial: GeometryBuilder] = [:]
-
-    mutating func add(_ material: SceneMaterial, _ body: (inout GeometryBuilder) -> Void) {
-        var g = builders[material] ?? GeometryBuilder()
-        body(&g)
-        builders[material] = g
-    }
-
-    func append(to buckets: inout [SceneMaterial: GeometryBuilder], transform: Mat4) {
-        for (mat, g) in builders where !g.isEmpty {
-            var bucket = buckets[mat] ?? GeometryBuilder()
-            bucket.append(g.mesh, transform: transform)
-            buckets[mat] = bucket
+/// Per-material shading parameters for DrawUniforms.material / material2.
+extension SceneMaterial {
+    var shading: (material: SIMD4<Float>, material2: SIMD4<Float>) {
+        // material: shading model, wind, grime, parallax depth
+        // material2: puddle receptivity, night emissive boost, clearcoat, flake
+        func p(_ model: ShadingModel, wind: Float = 0, grime: Float = 0, pom: Float = 0, puddle: Float = 0, night: Float = 0) -> (SIMD4<Float>, SIMD4<Float>) {
+            (SIMD4<Float>(model.rawValue, wind, grime, pom), SIMD4<Float>(puddle, night, 0, 0))
+        }
+        switch self {
+        case .ground: return p(.standard, puddle: 0.45)
+        case .asphalt: return p(.standard, puddle: 1.0)
+        case .sidewalk, .plaza, .curb: return p(.standard, grime: 0.15, puddle: 0.75)
+        case .lawn: return p(.standard, puddle: 0.15)
+        case .water, .fountainWater: return p(.water)
+        case .markingWhite, .markingYellow, .crosswalk: return p(.standard, puddle: 0.8)
+        case .roofFlat, .roofTile, .roofMetal: return p(.standard, grime: 0.35, puddle: 0.5)
+        case .trim, .trimDark: return p(.standard, grime: 0.35, puddle: 0.3)
+        case .storefront: return p(.glass, night: 0.85)
+        case .door, .benchWood: return p(.standard, grime: 0.2)
+        case .awning: return p(.standard, grime: 0.25)
+        case .sign: return p(.emissiveOnly, night: 0.55)
+        case .lampGlow: return p(.emissiveOnly, night: 0.92)
+        case .lampPole, .hydrantRed, .metalDetail, .fireEscape: return p(.standard, grime: 0.3)
+        case .treeTrunk: return p(.standard, wind: 0.08)
+        case .treeLeavesA, .treeLeavesB: return p(.foliage, wind: 1.0)
+        case .fountainStone: return p(.standard, grime: 0.3, puddle: 0.6)
+        case .container: return p(.standard, grime: 0.45)
+        case .decal: return p(.decal, puddle: 0.6)
+        case .facade(let style):
+            let glass = style == .glassDark || style == .glassBlue
+            return p(.facade, grime: glass ? 0.15 : 0.55, pom: glass ? 0.012 : 0.03, night: 0.82)
         }
     }
+
+    /// Opaque materials are drawn in the main scene pass; decals are blended afterwards.
+    var isDecal: Bool { if case .decal = self { return true }; return false }
+
+    /// Rough linear albedo / emissive used by the ray-traced reflection pass on a hit.
+    var traceColor: (albedo: SIMD3<Float>, emissive: SIMD3<Float>) {
+        switch self {
+        case .ground, .lawn: return (SIMD3(0.16, 0.20, 0.10), .zero)
+        case .asphalt: return (SIMD3(0.07, 0.07, 0.075), .zero)
+        case .sidewalk, .plaza, .curb, .fountainStone, .trim, .roofFlat: return (SIMD3(0.42, 0.40, 0.37), .zero)
+        case .trimDark: return (SIMD3(0.12, 0.12, 0.12), .zero)
+        case .water, .fountainWater: return (SIMD3(0.02, 0.05, 0.07), .zero)
+        case .markingWhite, .crosswalk: return (SIMD3(0.75, 0.75, 0.72), .zero)
+        case .markingYellow: return (SIMD3(0.8, 0.55, 0.06), .zero)
+        case .roofTile: return (SIMD3(0.45, 0.20, 0.12), .zero)
+        case .roofMetal, .metalDetail: return (SIMD3(0.40, 0.42, 0.44), .zero)
+        case .storefront: return (SIMD3(0.04, 0.06, 0.08), SIMD3(0.9, 0.7, 0.45))
+        case .door, .benchWood, .treeTrunk: return (SIMD3(0.25, 0.16, 0.10), .zero)
+        case .awning: return (SIMD3(0.45, 0.12, 0.08), .zero)
+        case .sign: return (SIMD3(0.3, 0.25, 0.1), SIMD3(2.0, 1.4, 0.6))
+        case .lampPole, .fireEscape: return (SIMD3(0.08, 0.08, 0.09), .zero)
+        case .lampGlow: return (SIMD3(1, 0.8, 0.5), SIMD3(8, 6, 3.5))
+        case .treeLeavesA, .treeLeavesB: return (SIMD3(0.10, 0.20, 0.06), .zero)
+        case .hydrantRed: return (SIMD3(0.6, 0.08, 0.06), .zero)
+        case .container: return (SIMD3(0.20, 0.18, 0.20), .zero)
+        case .decal: return (SIMD3(0.05, 0.05, 0.05), .zero)
+        case .facade(let style):
+            switch style {
+            case .brickRed, .brickDark, .brownstone: return (SIMD3(0.36, 0.18, 0.13), SIMD3(0.5, 0.35, 0.18))
+            case .glassDark, .glassBlue: return (SIMD3(0.08, 0.12, 0.17), SIMD3(0.6, 0.45, 0.25))
+            default: return (SIMD3(0.55, 0.50, 0.42), SIMD3(0.45, 0.32, 0.16))
+            }
+        }
+    }
+}
+
+/// Parts of one building or prop in its local frame. `core` goes into both LODs, `detail`
+/// only into LOD 0 (near), `low` only into LOD 1 (far stand-ins).
+private struct LocalParts {
+    var core: [SceneMaterial: GeometryBuilder] = [:]
+    var detail: [SceneMaterial: GeometryBuilder] = [:]
+    var low: [SceneMaterial: GeometryBuilder] = [:]
+    var lights: [LocalLight] = []
+
+    enum Tier { case core, detail, low }
+
+    mutating func add(_ material: SceneMaterial, _ tier: Tier = .core, _ body: (inout GeometryBuilder) -> Void) {
+        switch tier {
+        case .core:
+            var g = core[material] ?? GeometryBuilder(); body(&g); core[material] = g
+        case .detail:
+            var g = detail[material] ?? GeometryBuilder(); body(&g); detail[material] = g
+        case .low:
+            var g = low[material] ?? GeometryBuilder(); body(&g); low[material] = g
+        }
+    }
+
+    mutating func light(_ position: Vec3, radius: Float, color: Vec3, intensity: Float, direction: Vec3 = Vec3(0, -1, 0), spotCos: Float = -2) {
+        lights.append(LocalLight(position: position, radius: radius, color: color, intensity: intensity, direction: direction, spotCos: spotCos))
+    }
+}
+
+/// One cullable static batch: a material inside a world chunk at one LOD.
+struct WorldBatch {
+    var material: SceneMaterial
+    /// 0 = near detail, 1 = far stand-in, -1 = always drawn (roads, ground, water).
+    var lod: Int
+    var mesh: MeshData
+    var bounds: AABB
+}
+
+/// The static city split into culling chunks, plus the static light list.
+struct WorldGeometry {
+    var batches: [WorldBatch] = []
+    /// Street lamps and shop signs (world space). The renderer switches them on at night.
+    var lights: [LocalLight] = []
 }
 
 enum WorldMeshBuilder {
-    static func build(city: CityModel, device: MTLDevice) -> [(material: SceneMaterial, mesh: StaticMesh)] {
+    /// Chunk edge length in metres.
+    static let chunkSize: Float = 96
+
+    private struct ChunkKey: Hashable { let x: Int; let z: Int }
+    private struct ChunkBuckets {
+        var lod0: [SceneMaterial: GeometryBuilder] = [:]
+        var lod1: [SceneMaterial: GeometryBuilder] = [:]
+    }
+
+    private static func chunkKey(_ x: Float, _ z: Float) -> ChunkKey {
+        ChunkKey(x: Int(floorf(x / chunkSize)), z: Int(floorf(z / chunkSize)))
+    }
+
+    private static func place(_ local: LocalParts, at transform: Mat4, x: Float, z: Float,
+                              chunks: inout [ChunkKey: ChunkBuckets], lights: inout [LocalLight]) {
+        let key = chunkKey(x, z)
+        var c = chunks[key] ?? ChunkBuckets()
+        func merge(_ src: [SceneMaterial: GeometryBuilder], into dst: inout [SceneMaterial: GeometryBuilder]) {
+            for (mat, g) in src where !g.isEmpty {
+                var bucket = dst[mat] ?? GeometryBuilder()
+                bucket.append(g.mesh, transform: transform)
+                dst[mat] = bucket
+            }
+        }
+        merge(local.core, into: &c.lod0)
+        merge(local.core, into: &c.lod1)
+        merge(local.detail, into: &c.lod0)
+        merge(local.low, into: &c.lod1)
+        chunks[key] = c
+        for l in local.lights {
+            var w = l
+            w.position = transform.transformPoint(l.position)
+            let d = transform * Vec4(l.direction.x, l.direction.y, l.direction.z, 0)
+            w.direction = EmberCore.normalize(Vec3(d.x, d.y, d.z))
+            lights.append(w)
+        }
+    }
+
+    static func build(city: CityModel) -> WorldGeometry {
         var buckets: [SceneMaterial: GeometryBuilder] = [:]
+        var chunks: [ChunkKey: ChunkBuckets] = [:]
+        var lights: [LocalLight] = []
         let RA = Vec2(FixedCityConfig.roundaboutX, FixedCityConfig.roundaboutZ)
         let raOut = FixedCityConfig.roundaboutOuter
         let raIn = FixedCityConfig.roundaboutInner
@@ -223,7 +371,7 @@ enum WorldMeshBuilder {
         for b in city.buildings {
             var local = LocalParts()
             buildBuilding(b, into: &local)
-            local.append(to: &buckets, transform: Mat4.transform(Vec3(b.x, 0, b.z), yaw: b.yaw))
+            place(local, at: Mat4.transform(Vec3(b.x, 0, b.z), yaw: b.yaw), x: b.x, z: b.z, chunks: &chunks, lights: &lights)
         }
 
         // 5. Street props and containers.
@@ -237,17 +385,85 @@ enum WorldMeshBuilder {
             case .container: buildContainer(&local, scale: p.scale)
             case .fountain: buildFountain(&local)
             }
-            local.append(to: &buckets, transform: Mat4.transform(Vec3(p.x, 0, p.z), yaw: p.yaw))
+            place(local, at: Mat4.transform(Vec3(p.x, 0, p.z), yaw: p.yaw), x: p.x, z: p.z, chunks: &chunks, lights: &lights)
         }
 
-        var result: [(material: SceneMaterial, mesh: StaticMesh)] = []
-        for (material, builder) in buckets {
-            if let mesh = MeshFactory.makeMesh(builder, device: device) {
-                result.append((material, mesh))
+        // 6. Road decals, chunked with the near detail.
+        addDecals(city: city, chunks: &chunks)
+
+        var world = WorldGeometry()
+        world.lights = lights
+        for (material, builder) in buckets where !builder.isEmpty {
+            let mesh = builder.mesh
+            if let box = MeshSimplifier.bounds(mesh) {
+                world.batches.append(WorldBatch(material: material, lod: -1, mesh: mesh, bounds: box))
             }
         }
-        result.sort { "\($0.material)".localizedStandardCompare("\($1.material)") == .orderedAscending }
-        return result
+        for (_, c) in chunks {
+            for (lod, dict) in [(0, c.lod0), (1, c.lod1)] {
+                for (material, builder) in dict where !builder.isEmpty {
+                    let mesh = builder.mesh
+                    if let box = MeshSimplifier.bounds(mesh) {
+                        world.batches.append(WorldBatch(material: material, lod: lod, mesh: mesh, bounds: box))
+                    }
+                }
+            }
+        }
+        // Sort by material so draws with the same material are contiguous (one bind per run).
+        world.batches.sort { a, b in
+            let ka = "\(a.material)", kb = "\(b.material)"
+            if ka != kb { return ka < kb }
+            return a.lod < b.lod
+        }
+        return world
+    }
+
+    // MARK: - Decals
+
+    private static func addDecals(city: CityModel, chunks: inout [ChunkKey: ChunkBuckets]) {
+        var seed: UInt32 = 0xDECA1
+        func rnd() -> Float { seed = seed &* 1664525 &+ 1013904223; return Float(seed >> 8) / Float(1 << 24) }
+        for road in city.roads where road.kind != .roundabout {
+            let n = road.points.count
+            let count = road.closed ? n : n - 1
+            guard count > 0 else { continue }
+            var carry: Float = rnd() * 20
+            for i in 0..<count {
+                let a = road.points[i], c = road.points[(i + 1) % n]
+                let dx = c.x - a.x, dz = c.y - a.y
+                let len = (dx * dx + dz * dz).squareRoot()
+                guard len > 1e-3 else { continue }
+                let tx = dx / len, tz = dz / len
+                let nx = -tz, nz = tx
+                var d = carry
+                while d < len {
+                    let r = rnd()
+                    let tile: Int = r < 0.12 ? 2 : (r < 0.45 ? 0 : (r < 0.75 ? 1 : 3))
+                    let lateral = tile == 2 ? (rnd() - 0.5) * 2 : (rnd() - 0.5) * (road.halfWidth * 1.4)
+                    let px = a.x + tx * d + nx * lateral, pz = a.y + tz * d + nz * lateral
+                    let size: Float = tile == 2 ? 0.75 : (tile == 3 ? 2.6 : 1.2 + rnd() * 1.6)
+                    let yaw = tile == 3 ? atan2f(tx, tz) : rnd() * Float.pi * 2
+                    let cs = fcos(yaw), sn = fsin(yaw)
+                    let lenScale: Float = tile == 3 ? 2.2 : 1
+                    func corner(_ u: Float, _ v: Float) -> Vec3 {
+                        let lx = u * size, lz = v * size * lenScale
+                        return Vec3(px + lx * cs + lz * sn, 0.043, pz - lx * sn + lz * cs)
+                    }
+                    let u0 = Float(tile % 2) * 0.5, v0 = Float(tile / 2) * 0.5
+                    var g = GeometryBuilder()
+                    g.addQuad(corner(-1, -1), corner(-1, 1), corner(1, 1), corner(1, -1), normal: Vec3(0, 1, 0), tangent: Vec3(cs, 0, -sn),
+                              uv0: Vec2(u0, v0 + 0.5), uv1: Vec2(u0, v0), uv2: Vec2(u0 + 0.5, v0), uv3: Vec2(u0 + 0.5, v0 + 0.5))
+                    let key = chunkKey(px, pz)
+                    var cb = chunks[key] ?? ChunkBuckets()
+                    var bucket = cb.lod0[.decal] ?? GeometryBuilder()
+                    bucket.append(g.mesh)
+                    cb.lod0[.decal] = bucket
+                    chunks[key] = cb
+                    d += 9 + rnd() * 22
+                }
+                carry = d - len
+            }
+        }
     }
 
     // MARK: - Markings
@@ -463,6 +679,7 @@ enum WorldMeshBuilder {
         }
 
         // Base plinth band (dark stone) around the ground floor.
+        // (Ground-floor glazing for offices without a shopfront is added in addFacadeDetails.)
         local.add(.trimDark) { g in addBand(&g, w: w, d: d, y0: 0.13, y1: isHouse ? 0.6 : 1.05, out: 0.09) }
 
         // Shopfront, awning, sign and entrance on the front (+Z) face.
@@ -490,6 +707,10 @@ enum WorldMeshBuilder {
             local.add(sign) { g in
                 g.addBox(minX: -w * 0.27, maxX: w * 0.27, minZ: zf + 0.02, maxZ: zf + 0.24, y0: 3.95, y1: 4.80)
             }
+            let signColors: [Vec3] = [Vec3(1.0, 0.72, 0.32), Vec3(0.45, 0.82, 1.0), Vec3(1.0, 0.32, 0.24)]
+            local.light(Vec3(0, 4.3, zf + 1.2), radius: 8, color: signColors[idx % 3], intensity: 2.2)
+            // Shop window spill onto the pavement.
+            local.light(Vec3(0, 2.0, zf + 1.4), radius: 7, color: Vec3(1.0, 0.78, 0.52), intensity: 1.6, direction: Vec3(0, -0.4, 1), spotCos: 0.2)
             local.add(.door) { g in
                 g.addBox(minX: w * 0.22, maxX: w * 0.34, minZ: zf + 0.08, maxZ: zf + 0.20, y0: 0.16, y1: 2.85)
             }
@@ -499,6 +720,8 @@ enum WorldMeshBuilder {
             local.add(.door) { g in g.addBox(minX: -0.7, maxX: 0.7, minZ: zf - 0.04, maxZ: zf + 0.14, y0: 0.2, y1: 2.5) }
             local.add(.trim) { g in g.addBox(minX: -1.1, maxX: 1.1, minZ: zf - 0.04, maxZ: zf + 0.28, y0: 2.55, y1: 2.78) }
         }
+
+        addFacadeDetails(b, idx: idx, isHouse: isHouse, isSpire: isSpire, base: tiers[0], into: &local)
 
         // Rooftop details on the top tier (flat roofs only).
         let top = tiers[tiers.count - 1]
@@ -522,6 +745,32 @@ enum WorldMeshBuilder {
                     g.addCylinder(center: Vec3(tx, ry + 3.35, tz), radiusBottom: 1.25, radiusTop: 0.2, height: 0.5, segments: 12, axis: .y, caps: true)
                 }
             }
+            // Antennas, satellite dishes and vent stacks (near LOD only).
+            local.add(.metalDetail, .detail) { g in
+                let n = 1 + idx % 3
+                for k in 0..<n {
+                    let ax = (Float(k) - Float(n - 1) * 0.5) * rw * 0.22
+                    let az = rd * (0.30 - Float(k % 2) * 0.12)
+                    let ah: Float = 2.5 + Float((idx + k * 7) % 5) * 0.9
+                    g.addCylinder(center: Vec3(ax, ry + ah * 0.5, az), radiusBottom: 0.04, radiusTop: 0.025, height: ah, segments: 5, axis: .y, caps: false)
+                    g.addBox(minX: ax - 0.5, maxX: ax + 0.5, minZ: az - 0.02, maxZ: az + 0.02, y0: ry + ah * 0.8, y1: ry + ah * 0.8 + 0.04)
+                }
+                for k in 0..<(2 + idx % 3) {
+                    let vx = -rw * 0.34 + Float(k) * 1.3, vz = rd * 0.36
+                    g.addCylinder(center: Vec3(vx, ry + 0.45, vz), radiusBottom: 0.22, radiusTop: 0.22, height: 0.9, segments: 8, axis: .y, caps: true)
+                    g.addCylinder(center: Vec3(vx, ry + 0.98, vz), radiusBottom: 0.34, radiusTop: 0.05, height: 0.18, segments: 8, axis: .y, caps: true)
+                }
+            }
+            if idx % 2 == 1 {
+                local.add(.trim, .detail) { g in
+                    // Satellite dish: a flattened tilted bowl on a short post.
+                    let dx = rw * 0.32, dz = -rd * 0.08
+                    g.addCylinder(center: Vec3(dx, ry + 0.45, dz), radiusBottom: 0.05, radiusTop: 0.05, height: 0.9, segments: 6, axis: .y, caps: false)
+                    var dish = GeometryBuilder()
+                    dish.addEllipsoid(center: Vec3(0, 0, 0), radii: Vec3(0.55, 0.55, 0.14), segments: 12, rings: 5)
+                    g.append(dish.mesh, transform: Mat4.translation(Vec3(dx, ry + 1.1, dz)) * Mat4.rotationY(0.6) * Mat4.rotationX(-0.6))
+                }
+            }
             if h > 55 {
                 let mastTop = ry + (isSpire ? 26 : 9)
                 local.add(.trimDark) { g in
@@ -529,6 +778,88 @@ enum WorldMeshBuilder {
                 }
                 local.add(.sign(2)) { g in
                     g.addBox(minX: -0.16, maxX: 0.16, minZ: -0.16, maxZ: 0.16, y0: mastTop - 0.3, y1: mastTop + 0.05)
+                }
+            }
+        }
+    }
+
+    /// Wall AC units, fire escapes on brick walk-ups and ground-floor glazing (LOD 0 only,
+    /// except the glazing which reads from far away too).
+    private static func addFacadeDetails(_ b: BuildingDef, idx: Int, isHouse: Bool, isSpire: Bool,
+                                         base: (w: Float, d: Float, y0: Float, y1: Float), into local: inout LocalParts) {
+        let w = base.w, d = base.d, top = base.y1
+        let glass = b.style == .glassDark || b.style == .glassBlue
+        let brick = b.style == .brickRed || b.style == .brickDark || b.style == .brownstone
+        // Window AC units on the side walls of older (non-glass) mid-rises.
+        if !glass && !isHouse && top > 9 {
+            local.add(.metalDetail, .detail) { g in
+                var fl = 1
+                var y: Float = 3.5 + 1.0
+                while y < top - 2.5 {
+                    for side in [-1.0, 1.0] as [Float] {
+                        let bays = max(1, Int(d / 4))
+                        for bay in 0..<bays where (idx + fl * 3 + bay * 5 + (side > 0 ? 1 : 0)) % 4 == 0 {
+                            let z = -d * 0.5 + (Float(bay) + 0.5) * (d / Float(bays))
+                            let x0 = side * w * 0.5
+                            g.addBox(minX: min(x0, x0 + side * 0.55), maxX: max(x0, x0 + side * 0.55), minZ: z - 0.38, maxZ: z + 0.38, y0: y, y1: y + 0.48)
+                        }
+                    }
+                    fl += 1
+                    y += 3.5
+                }
+            }
+        }
+        // Fire escape on the +X wall of brick walk-ups: platforms, railings and stair flights.
+        if brick && top > 9 && top < 46 && !isSpire {
+            local.add(.fireEscape, .detail) { g in
+                let x0 = w * 0.5
+                let zc: Float = 0, half: Float = min(2.4, d * 0.3)
+                var y: Float = 3.6
+                var flight = 0
+                while y < top - 1.5 {
+                    // Platform grating and railing.
+                    g.addBox(minX: x0, maxX: x0 + 1.15, minZ: zc - half, maxZ: zc + half, y0: y, y1: y + 0.06)
+                    g.addBox(minX: x0 + 1.10, maxX: x0 + 1.15, minZ: zc - half, maxZ: zc + half, y0: y + 0.95, y1: y + 1.0)
+                    g.addBox(minX: x0 + 1.10, maxX: x0 + 1.15, minZ: zc - half, maxZ: zc + half, y0: y + 0.45, y1: y + 0.48)
+                    var z = zc - half
+                    while z <= zc + half + 0.01 {
+                        g.addBox(minX: x0 + 1.10, maxX: x0 + 1.15, minZ: z - 0.02, maxZ: z + 0.02, y0: y, y1: y + 1.0)
+                        z += 0.6
+                    }
+                    // Stair flight to the next platform: a sloped stringer pair.
+                    if y + 3.5 < top - 1.5 {
+                        let dir: Float = flight % 2 == 0 ? 1 : -1
+                        var stair = GeometryBuilder()
+                        stair.addBox(minX: -0.03, maxX: 0.03, minZ: -0.02, maxZ: 0.02, y0: 0, y1: 4.2)
+                        stair.addBox(minX: 0.67, maxX: 0.73, minZ: -0.02, maxZ: 0.02, y0: 0, y1: 4.2)
+                        var t: Float = 0.3
+                        while t < 4.0 { stair.addBox(minX: 0, maxX: 0.7, minZ: -0.12, maxZ: 0.12, y0: t, y1: t + 0.03); t += 0.3 }
+                        // Rotate the +Y flight about X so it climbs towards +/-Z.
+                        let run = half * 1.6
+                        let ang = atan2f(dir * run, 3.5)
+                        let scale = (run * run + 12.25).squareRoot() / 4.2
+                        g.append(stair.mesh, transform: Mat4.translation(Vec3(x0 + 0.3, y + 0.06, zc - dir * half * 0.8)) * Mat4.rotationX(ang) * Mat4.scale(Vec3(1, scale, 1)))
+                    }
+                    flight += 1
+                    y += 3.5
+                }
+                // Drop ladder to the street.
+                g.addBox(minX: x0 + 0.85, maxX: x0 + 0.9, minZ: zc + half - 0.6, maxZ: zc + half - 0.55, y0: 1.2, y1: 3.6)
+                g.addBox(minX: x0 + 0.85, maxX: x0 + 0.9, minZ: zc + half - 0.15, maxZ: zc + half - 0.1, y0: 1.2, y1: 3.6)
+            }
+        }
+        // Ground-floor glazing for offices and towers without a shopfront.
+        if !b.shopfront && !isHouse && top >= 9 && !isSpire {
+            let zf = d * 0.5
+            local.add(.storefront) { g in
+                g.addBox(minX: -w * 0.42, maxX: -1.4, minZ: zf - 0.04, maxZ: zf + 0.08, y0: 0.6, y1: 3.2)
+                g.addBox(minX: 1.4, maxX: w * 0.42, minZ: zf - 0.04, maxZ: zf + 0.08, y0: 0.6, y1: 3.2)
+            }
+            local.add(.trimDark, .detail) { g in
+                var x = -w * 0.42
+                while x <= w * 0.42 {
+                    if abs(x) > 1.3 { g.addBox(minX: x - 0.06, maxX: x + 0.06, minZ: zf + 0.06, maxZ: zf + 0.16, y0: 0.6, y1: 3.2) }
+                    x += 2.2
                 }
             }
         }
@@ -554,6 +885,8 @@ enum WorldMeshBuilder {
         local.add(.lampGlow) { g in
             g.addBox(minX: -0.30, maxX: 0.30, minZ: 1.32, maxZ: 1.78, y0: 5.5, y1: 5.62)
         }
+        // Sodium street light: a wide downward cone under the lamp head.
+        local.light(Vec3(0, 5.45, 1.55), radius: 19, color: Vec3(1.0, 0.70, 0.40), intensity: 7.0, direction: Vec3(0, -1, 0), spotCos: 0.36)
     }
 
     private static func buildTree(_ local: inout LocalParts, scale: Float) {
@@ -562,11 +895,14 @@ enum WorldMeshBuilder {
             g.addCylinder(center: Vec3(0, 1.5 * s, 0), radiusBottom: 0.24 * s, radiusTop: 0.14 * s, height: 3.0 * s, segments: 8, axis: .y, caps: false)
             g.addCylinder(center: Vec3(0.3 * s, 3.1 * s, 0.1 * s), radiusBottom: 0.09 * s, radiusTop: 0.05 * s, height: 1.3 * s, segments: 6, axis: .y, caps: false)
         }
-        local.add(.treeLeavesA) { g in
+        local.add(.treeLeavesA, .low) { g in
+            g.addEllipsoid(center: Vec3(0, 4.7 * s, 0), radii: Vec3(2.3, 2.1, 2.3) * s, segments: 7, rings: 4)
+        }
+        local.add(.treeLeavesA, .detail) { g in
             g.addEllipsoid(center: Vec3(0, 4.9 * s, 0), radii: Vec3(1.9, 1.7, 1.9) * s, segments: 10, rings: 6)
             g.addEllipsoid(center: Vec3(1.1 * s, 4.0 * s, 0.4 * s), radii: Vec3(1.2, 1.0, 1.2) * s, segments: 8, rings: 5)
         }
-        local.add(.treeLeavesB) { g in
+        local.add(.treeLeavesB, .detail) { g in
             g.addEllipsoid(center: Vec3(-0.9 * s, 4.3 * s, -0.5 * s), radii: Vec3(1.5, 1.25, 1.4) * s, segments: 8, rings: 5)
             g.addEllipsoid(center: Vec3(0.2 * s, 5.9 * s, 0.3 * s), radii: Vec3(1.25, 1.1, 1.3) * s, segments: 8, rings: 5)
             g.addEllipsoid(center: Vec3(0.4 * s, 3.8 * s, -1.0 * s), radii: Vec3(1.1, 0.9, 1.1) * s, segments: 8, rings: 5)
@@ -574,7 +910,7 @@ enum WorldMeshBuilder {
     }
 
     private static func buildBench(_ local: inout LocalParts) {
-        local.add(.lampPole) { g in
+        local.add(.lampPole, .detail) { g in
             for x in [-0.85, 0.85] as [Float] {
                 g.addBox(minX: x - 0.05, maxX: x + 0.05, minZ: -0.28, maxZ: 0.26, y0: 0.0, y1: 0.46)
                 g.addBox(minX: x - 0.05, maxX: x + 0.05, minZ: -0.32, maxZ: -0.24, y0: 0.42, y1: 0.94)
@@ -582,7 +918,7 @@ enum WorldMeshBuilder {
             g.addBox(minX: -0.9, maxX: 0.9, minZ: -0.3, maxZ: -0.22, y0: 0.72, y1: 0.78)
             g.addBox(minX: -0.9, maxX: 0.9, minZ: -0.3, maxZ: -0.22, y0: 0.86, y1: 0.92)
         }
-        local.add(.benchWood) { g in
+        local.add(.benchWood, .detail) { g in
             for k in 0..<3 {
                 let z = -0.22 + Float(k) * 0.16
                 g.addBox(minX: -0.92, maxX: 0.92, minZ: z, maxZ: z + 0.13, y0: 0.46, y1: 0.51)
@@ -592,7 +928,7 @@ enum WorldMeshBuilder {
     }
 
     private static func buildHydrant(_ local: inout LocalParts) {
-        local.add(.hydrantRed) { g in
+        local.add(.hydrantRed, .detail) { g in
             g.addCylinder(center: Vec3(0, 0.4, 0), radiusBottom: 0.14, radiusTop: 0.12, height: 0.8, segments: 10, axis: .y, caps: true)
             g.addCylinder(center: Vec3(0, 0.86, 0), radiusBottom: 0.16, radiusTop: 0.07, height: 0.16, segments: 10, axis: .y, caps: true)
             g.addCylinder(center: Vec3(0, 0.56, 0), radiusBottom: 0.06, radiusTop: 0.06, height: 0.44, segments: 8, axis: .x, caps: true)

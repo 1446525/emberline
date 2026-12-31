@@ -57,6 +57,8 @@ extension VehiclePart {
 
 private struct VehicleParts {
     var builders: [VehiclePart: GeometryBuilder] = [:]
+    /// Wheels built around their own pivot so the renderer can spin and steer them.
+    var wheels: [(pivot: Vec3, front: Bool, parts: [VehiclePart: GeometryBuilder])] = []
 
     mutating func add(_ part: VehiclePart, _ body: (inout GeometryBuilder) -> Void) {
         var g = builders[part] ?? GeometryBuilder()
@@ -126,6 +128,14 @@ private struct VehicleParts {
     /// and a hub cap on the outer side (`side` = +1 or -1). `bothSides` adds a dish on both faces
     /// (motorcycles).
     mutating func wheel(x: Float, y: Float, z: Float, radius r: Float, width: Float, side: Float, bothSides: Bool = false, spokes: Int = 5) {
+        let saved = builders
+        builders = [:]
+        wheelGeometry(x: 0, y: 0, z: 0, radius: r, width: width, side: side, bothSides: bothSides, spokes: spokes)
+        wheels.append((Vec3(x, y, z), z > 0, builders))
+        builders = saved
+    }
+
+    private mutating func wheelGeometry(x: Float, y: Float, z: Float, radius r: Float, width: Float, side: Float, bothSides: Bool, spokes: Int) {
         let tube = min(width * 0.5, r * 0.36)
         let major = max(r - tube, 0.02)
         torus(.rubber, x: x, y: y, z: z, major: major, minor: tube, segments: 24, ringSegments: 12, axis: .x)
@@ -161,21 +171,41 @@ private struct VehicleParts {
     }
 }
 
+/// GPU meshes for one vehicle model: body parts (with a simplified far LOD) and wheels.
+struct VehicleMeshSet {
+    struct Part { let part: VehiclePart; let mesh: StaticMesh; let lod1: StaticMesh? }
+    struct Wheel { let pivot: Vec3; let front: Bool; let parts: [(part: VehiclePart, mesh: StaticMesh)] }
+    var body: [Part] = []
+    var wheels: [Wheel] = []
+}
+
 enum VehicleMeshBuilder {
-    static func build(spec: VehicleSpec, device: MTLDevice) -> [(part: VehiclePart, mesh: StaticMesh)] {
+    /// Distance (m) beyond which the simplified body is drawn.
+    static let lodDistance: Float = 55
+
+    static func build(spec: VehicleSpec, device: MTLDevice) -> VehicleMeshSet {
         var p = VehicleParts()
         switch spec.kind {
         case .moto: buildMoto(&p, spec)
         case .truck, .fire, .ambulance, .bus: buildTruckFamily(&p, spec)
         default: buildCar(&p, spec)
         }
-        var result: [(part: VehiclePart, mesh: StaticMesh)] = []
-        for (part, builder) in p.builders {
-            if let mesh = MeshFactory.makeMesh(builder.mesh, device: device) {
-                result.append((part, mesh))
-            }
+        var set = VehicleMeshSet()
+        for (part, builder) in p.builders.sorted(by: { "\($0.key)" < "\($1.key)" }) {
+            let data = builder.mesh
+            guard let mesh = MeshFactory.makeMesh(data, device: device) else { continue }
+            let low = MeshSimplifier.simplify(data, cellSize: 0.09)
+            let lod1 = low.indices.count < data.indices.count ? MeshFactory.makeMesh(low, device: device) : nil
+            set.body.append(VehicleMeshSet.Part(part: part, mesh: mesh, lod1: lod1))
         }
-        return result
+        for w in p.wheels {
+            var parts: [(part: VehiclePart, mesh: StaticMesh)] = []
+            for (part, builder) in w.parts {
+                if let mesh = MeshFactory.makeMesh(builder.mesh, device: device) { parts.append((part, mesh)) }
+            }
+            set.wheels.append(VehicleMeshSet.Wheel(pivot: w.pivot, front: w.front, parts: parts))
+        }
+        return set
     }
 
     // MARK: - Cars, SUVs, vans, pickups
