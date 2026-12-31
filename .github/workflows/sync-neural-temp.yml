@@ -13,20 +13,18 @@ jobs:
       - name: Apply neural graphics changes
         shell: bash
         run: |
-          set -uo pipefail
-          for spec in "sync-text https://tmpfiles.org/w5e4wMEA9FQs/sync-text.tar.gz" "sync-models https://tmpfiles.org/w1e0wXECQon3/sync-models.tar.gz"; do
+          set -euo pipefail
+          for spec in "sync-text https://tmpfiles.org/w5e4wMEA9FQs/sync-text.tar.gz" "sync-models https://tmpfiles.org/wUeswhENC391/sync-models.tar.gz"; do
             set -- $spec; n=$1; U=$2
-            curl -sL --retry 5 --max-time 120 -o /tmp/$n.page -w "$n page http=%{http_code} size=%{size_download}\n" "$U"
+            curl -sL --retry 5 --max-time 120 -o /tmp/$n.page "$U"
             DL=$(grep -oE 'https://tmpfiles\.org/dl/[^"<> ]+' /tmp/$n.page | head -1)
-            echo "$n dl=$DL"
-            if [ -n "$DL" ]; then
-              curl -sL --retry 5 --max-time 200 -o /tmp/$n.tar.gz -w "$n tar http=%{http_code} size=%{size_download}\n" "$DL"
-              file /tmp/$n.tar.gz
-              tar -xzf /tmp/$n.tar.gz || echo "$n tar extract failed"
-            fi
+            test -n "$DL"
+            curl -sL --retry 5 --max-time 200 -o /tmp/$n.tar.gz "$DL"
+            tar -tzf /tmp/$n.tar.gz | head -2
+            tar -xzf /tmp/$n.tar.gz
           done
-          ls ios-native/Emberline/Models 2>&1 | head -3
-          ls ios-native/Emberline/Neural 2>&1 | wc -l
+          ls ios-native/Emberline/Models | head -3
+          ls ios-native/Emberline/Neural | wc -l
       - name: Commit and remove this workflow
         shell: bash
         run: |
@@ -34,6 +32,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git rm -q .github/workflows/sync-neural-temp.yml
           git add -A ios-native
-          git commit -m "feat: on-device neural graphics engine (MetalFX temporal upscale, neural detail/AO, RIFE frame generation, settings and overlay)" || echo "nothing to commit"
+          git commit -m "feat: on-device neural graphics engine (MetalFX temporal upscale, neural detail/AO, RIFE frame generation, settings and overlay)"
           git push origin HEAD:main
           git log --oneline -1
