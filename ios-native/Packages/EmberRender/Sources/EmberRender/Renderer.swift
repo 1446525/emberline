@@ -303,7 +303,7 @@ public final class Renderer {
         // 2a. Neural ambient occlusion from the previous frame's G-buffer (runs before the
         // scene pass overwrites it in this command buffer).
         if np.useAO, let aoPipe = aoPipeline, let ao = ensureAO(width: iw, height: ih) {
-            aoTarget = ao
+            aoTargetStorage = ao
             aoScale = 1
             if let cenc = commandBuffer.makeComputeCommandEncoder() {
                 cenc.label = "NeuralAO"
@@ -317,7 +317,7 @@ public final class Renderer {
                 cenc.endEncoding()
             }
         } else {
-            aoTarget = nil
+            aoTargetStorage = nil
             aoScale = 0
         }
 
@@ -583,10 +583,10 @@ public final class Renderer {
         var scissor: SIMD4<Float>
     }
 
-    private func buildNeuralPipelines(_ functions: MTLLibrary) {
-        if let f = functions.makeFunction(name: "ember_neural_detail") { detailPipeline = try? device.makeComputePipelineState(function: f) }
-        if let f = functions.makeFunction(name: "ember_neural_motion") { motionPipeline = try? device.makeComputePipelineState(function: f) }
-        if let f = functions.makeFunction(name: "ember_neural_ao") { aoPipeline = try? device.makeComputePipelineState(function: f) }
+    private func buildNeuralPipelines(_ functions: [String: MTLFunction]) {
+        if let f = functions["ember_neural_detail"] { detailPipeline = try? device.makeComputePipelineState(function: f) }
+        if let f = functions["ember_neural_motion"] { motionPipeline = try? device.makeComputePipelineState(function: f) }
+        if let f = functions["ember_neural_ao"] { aoPipeline = try? device.makeComputePipelineState(function: f) }
         #if os(iOS) && !targetEnvironment(simulator)
         if #available(iOS 16.0, *) {
             let d = MTLFXTemporalScalerDescriptor()
