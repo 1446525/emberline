@@ -145,9 +145,10 @@ jobs:
           rm -rf Payload Emberline-native-unsigned.ipa Emberline-native-unsigned.ipa.sha256
           mkdir -p Payload
           cp -R ${APP} Payload/
-          zip -qry Emberline-native-unsigned.ipa Payload
-          shasum -a 256 Emberline-native-unsigned.ipa | tee Emberline-native-unsigned.ipa.sha256
-          ls -la Emberline-native-unsigned.ipa
+          # Python zipfile: no macOS extra fields, no data descriptors, local header
+          # CRC / sizes, central directory under 32 KiB (ESign unzip compatibility).
+          python3 tools/package_ipa.py Payload Emberline-native-unsigned.ipa
+          ls -la Emberline-native-unsigned.ipa Emberline-native-unsigned.ipa.sha256
 
       - name: Upload unsigned native IPA artifact
         uses: actions/upload-artifact@v4
@@ -188,6 +189,7 @@ jobs:
 
             - `Emberline-native-unsigned.ipa` — unsigned device build (arm64, iOS 17+)
             - `Emberline-native-unsigned.ipa.sha256` — checksum file
+            - Packed with Python zipfile: no macOS ZIP extra fields or data descriptors, local-header CRC / sizes, central directory checked against the 32 KiB ESign limit.
           files: artifacts/**/*
           fail_on_unmatched_files: false
           draft: false
