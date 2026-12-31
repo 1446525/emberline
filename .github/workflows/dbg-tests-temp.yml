@@ -10,10 +10,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and run EmberGame tests
         shell: bash
+        working-directory: ios-native/Packages/EmberGame
         run: |
-          cd ios-native/Packages
-          BIN=$(swift build --show-bin-path)
-          echo "BIN=$BIN"
-          echo '::group::swift test'
-          swift test --filter EmberGameTests 2>&1 | grep -E "error|failed|XCTAssert|Executed|Test Suite" | grep -v passed | head -80 || true
-          echo '::endgroup::'
+          { swift test 2>&1 || true; } | grep -E "error|failed|XCTAssert|Executed|Test Case" | grep -v passed | head -80 || true
+          echo DONE
