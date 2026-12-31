@@ -545,7 +545,7 @@ private struct NeuralSettingsSection: View {
             toggle("Dynamic resolution", $model.settings.dynamicResolution)
             toggle("Temporal upscaling", $model.settings.temporalUpscaling)
 
-            picker("Upscaler", selection: $model.settings.upscaler, options: UpscalerChoice.allCases)
+            picker("Upscaler", selection: $model.settings.upscaler, options: UpscalerChoice.allCases, title: { $0.title })
             toggle("Neural super-resolution (detail)", $model.settings.neuralDetailEnhancement)
             toggle("Neural denoising", $model.settings.neuralDenoising)
             toggle("Ray tracing (hardware, hybrid)", $model.settings.rayTracing)
@@ -573,8 +573,8 @@ private struct NeuralSettingsSection: View {
                 set: { model.settings.frameGenIntensity = Int($0.rounded()) }
             ), range: 0...100, format: "%.0f%%")
 
-            picker("Frame-generation method", selection: $model.settings.frameGenMethod, options: FrameGenMethod.allCases)
-            picker("Frame-generation quality", selection: $model.settings.frameGenQuality, options: NeuralGraphicsQuality.allCases)
+            picker("Frame-generation method", selection: $model.settings.frameGenMethod, options: FrameGenMethod.allCases, title: { $0.title })
+            picker("Frame-generation quality", selection: $model.settings.frameGenQuality, options: NeuralGraphicsQuality.allCases, title: { $0.title })
             toggle("Motion-aware interpolation", $model.settings.motionAwareInterpolation)
             toggle("Artifact correction", $model.settings.artifactCorrection)
 
@@ -623,11 +623,11 @@ private struct NeuralSettingsSection: View {
         .toggleStyle(SwitchToggleStyle(tint: accent))
     }
 
-    private func picker<T: Hashable & Identifiable>(_ title: String, selection: Binding<T>, options: [T]) -> some View where T: RawRepresentable, T.RawValue == String {
+    private func picker<T: Hashable & Identifiable>(_ title: String, selection: Binding<T>, options: [T], title titleOf: @escaping (T) -> String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.88))
             Picker(title, selection: selection) {
-                ForEach(options) { o in Text(o.title).tag(o) }
+                ForEach(options) { o in Text(titleOf(o)).tag(o) }
             }
             .pickerStyle(.menu)
             .tint(accent)

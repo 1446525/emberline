@@ -23,7 +23,7 @@ final class NeuralRenderingEngine {
     let occlusion = NeuralOcclusionHandler()
     let quality = NeuralQualityController()
     let frameGen: NeuralFrameGeneration
-    private(set) var capabilities = NeuralCapabilityReport()
+    var capabilities = NeuralCapabilityReport()
 
     private var lastSettings: NeuralGraphicsSettings
     private var cachedDecision: NeuralFrameDecision?

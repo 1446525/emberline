@@ -1,5 +1,46 @@
 # Changelog
 
+## 2026-12-31 — on-device neural graphics engine (native iOS)
+
+### Added
+
+- **Neural pipeline (`ios-native/Emberline/Neural/`, `EmberRender/Renderer.swift`):** `NeuralRenderingEngine` coordinates internal-resolution rendering, MetalFX temporal upscaling (runtime `supportsDevice` check, Halton jitter, motion vectors from depth + inverse view-projection), a neural detail/sharpening kernel, a screen-space ambient-occlusion kernel, dynamic resolution (`NeuralQualityController`), real performance metrics (`NeuralPerformanceMonitor`), and frame generation (`NeuralFrameGeneration`). See [docs/NEURAL_GRAPHICS.md](docs/NEURAL_GRAPHICS.md).
+- **Bundled models:** seven RIFE 4.25 Lite Core ML packages (`rife_*.mlpackage`, ≈85 MB, float16, fixed sizes) in `ios-native/Emberline/Models/`, compiled into the IPA by XcodeGen. Provenance: hzwer/Practical-RIFE (MIT).
+- **Settings (`GameOverlayView.swift`, `NeuralGraphicsSettings.swift`):** Neural Graphics section with presets (Performance / Balanced / Quality / Maximum Quality), render scale, dynamic resolution, temporal upscaling, upscaler choice, neural detail, denoising, ray tracing, reflection/shadow quality, ambient occlusion, frame generation on/off and a 0–100% intensity slider with the percentage shown, method, quality, motion-aware interpolation, artifact correction, performance overlay, automatic quality and thermal-aware toggles, reset. Persisted under `emberline.neuralGraphics.v1`.
+- **Performance overlay:** render / presented / simulation FPS, generated frames, frame-generation %, GPU / CPU / neural ms, internal and output resolution, model, upscaler, frame-generation method, memory, thermal state, quality reason.
+
+### Fixed (build)
+
+- `import MetalFX` and the MetalFX scalers are guarded with `#if os(iOS) && !targetEnvironment(simulator)`; the iOS 26 VideoToolbox low-latency interpolation path is compiled only with `-DENABLE_VT26` (the project builds with Xcode 16.4 / iOS 18.5 SDK).
+
+### Not verified / limits
+
+- No iPhone 16e was available: frame rate, MetalFX quality, RIFE latency, thermals and memory were not measured on hardware.
+- Ray-traced reflections, the temporal denoise pass, motion-aware frame-generation artifact correction and presenting generated frames between rendered frames are not wired into the renderer. Hardware ray tracing is queried and reported but the renderer still uses screen-space reflections.
+- The Simulator has no MetalFX or Neural Engine; the Simulator build checks compilation and the plain pipeline only.
+
+ — control fixes (look direction, faster controls, scrollable settings)
+
+### Fixed
+
+- **Inverted look (`PlayerController.swift`, `TouchInput.swift`, `GameSession.swift`):** drag look and stick look both follow the finger / stick on both axes (at yaw 0, a drag to the right now turns right), with the invert-Y option consistent for touch look, stick look and driving.
+- **Angled walls (`PlayerController.swift`):** the player push-out now resolves the box face with a fixed tie-break (the X axis wins only when its overlap is strictly smaller), so a hit exactly on a 45-degree building corner slides the same way on every platform instead of snapping to the box side. The 45-degree slide test passes again.
+- **Settings panel (`GameOverlayView.swift`):** the controls panel scrolls (`ScrollView`, max height 430) so every control fits on small screens; the stick look speed slider range is now 0.8...8.0.
+
+### Changed
+
+- **More responsive controls (`PlayerInput.swift`, `TouchControlsView.swift`, `GameSession.swift`, `Vehicle.swift`):** default touch look scale 0.0034 -> 0.0060 (clamp 0.002...0.02), stick look speed 2.9 -> 4.2 (clamp 0.8...8.0), ground acceleration 42 -> 55 and ground deceleration 36 -> 48, vehicle steer smoothing `dt * 12`, joystick radius 48 with a 46 point knob. Control settings are stored under the new key `emberline.controlSettings.v2` (the old v1 key is removed on save).
+- The AI upscaling / frame generation code and their settings were dropped again; the renderer, shaders, engine and overlay are back to the v0.3.1 code.
+
+### Verified
+
+- EmberGame `swift test` on the Ubuntu CI runner (debug workflow `52882545516`, log job `163714561276`): 36 tests, 0 failures, including the 45-degree wall slide test, the look direction tests and the sensitivity settings tests.
+- Remote `main` (`fe3f7ed2`) file contents match the local control-fix files; the temporary debug workflow is removed.
+
+### Not verified / limits
+
+- Not run on a real iPhone or in the Simulator here: the feel of the look speed, the panel layout on a small screen and the ESign install are unverified.
+
 ## 2026-12-31 — ESign-compatible IPA packaging
 
 ### Changed
