@@ -6,71 +6,79 @@ export const GAME_TITLE = 'EMBERLINE';
 export const GAME_CITY = 'Port Caligo';
 
 export const WORLD = {
-  size: 8000,
-  half: 4000,
+  size: 14000,
+  half: 7000,
   chunk: 500,
-  chunks: 16,
+  chunks: 28,
   waterY: -0.6,
   seed: 18871,
 } as const;
 
-// City: 4.4 km x 4.4 km (25 x 25 blocks at 176 m pitch), south-west of the map.
+// City: 8.4 km x 8.4 km (48 x 48 blocks at 176 m pitch), south-west of the map.
 export const CITY = {
-  x0: -4000,
-  z0: -400,
+  x0: -7000,
+  z0: -1500,
   step: 176,
-  lines: 25,
-  minX: -4000,
-  maxX: 400,
-  minZ: -400,
-  maxZ: 4000,
+  lines: 48,
+  minX: -7000,
+  maxX: 1448,
+  minZ: -1500,
+  maxZ: 6948,
   avenueEvery: 5,
   streetHalf: 7,
   avenueHalf: 12,
   highwayHalf: 14,
 } as const;
 
-// Countryside is the northern 3.6 km band; desert is the south-east 3.6 x 4.4 km.
-export const COUNTRYSIDE = { maxZ: -400 } as const;
-export const DESERT = { minX: 400, minZ: -400 } as const;
+// Countryside is the northern 5.5 km band; desert is the eastern 5.5 km band.
+export const COUNTRYSIDE = { maxZ: -1500 } as const;
+export const DESERT = { minX: 1448, minZ: -1500 } as const;
 
-export const LAKE = { x: -900, z: -1900, r: 500 } as const;
+export const LAKE = { x: -900, z: -3000, r: 500 } as const;
 
-// Caligo Bay cuts a 2.6 km x 0.52 km basin out of the south-west city blocks.
-export const HARBOR = { minX: -4000, maxX: -1372, minZ: 3480, maxZ: 4000, floorY: -5 } as const;
+// Caligo Bay cuts a 5.6 km x 0.52 km basin out of the southern city blocks.
+export const HARBOR = { minX: -7000, maxX: -1404, minZ: 6432, maxZ: 6948, floorY: -5 } as const;
 
 export const BRIDGE = {
   ax: -1440,
-  az: -1520,
+  az: -2620,
   bx: -360,
-  bz: -2280,
+  bz: -3380,
   width: 18,
   y: 5,
 } as const;
 
-export const TUNNEL = { x: 400, minZ: 2380, maxZ: 2700, halfW: 26, wallX: 14 } as const;
+export const TUNNEL = { x: 1448, minZ: 2380, maxZ: 2700, halfW: 26, wallX: 14 } as const;
 
-export const AIRSTRIP = { minX: 3180, maxX: 3560, minZ: 500, maxZ: 1100, runwayX: 3380, y: 0.15 } as const;
-export const REFINERY = { minX: 3130, maxX: 3480, minZ: 2360, maxZ: 2720, y: 0.15 } as const;
+export const AIRSTRIP = { minX: 4580, maxX: 4960, minZ: 500, maxZ: 1100, runwayX: 4780, y: 0.15 } as const;
+export const REFINERY = { minX: 4530, maxX: 4880, minZ: 2360, maxZ: 2720, y: 0.15 } as const;
 
 export interface Pier {
   x: number;
   length: number;
   width: number;
   y: number;
-  /** Start of the pier; defaults to the harbor quay line (3480). The lake pier uses -1460. */
+  /** Start of the pier; defaults to the harbor quay line (6432). The lake pier uses -2560. */
   z0?: number;
 }
 
 // Piers extend south from the Docklands Boulevard quay into Caligo Bay.
 export const PIERS: Pier[] = [
-  { x: -3560, length: 92, width: 13, y: 0.42 },
-  { x: -3160, length: 74, width: 12, y: 0.42 },
-  { x: -2760, length: 100, width: 14, y: 0.42 },
-  { x: -2360, length: 82, width: 12, y: 0.42 },
-  { x: -1960, length: 72, width: 12, y: 0.42 },
+  { x: -6820, length: 84, width: 12, y: 0.42 },
+  { x: -6420, length: 74, width: 12, y: 0.42 },
+  { x: -6020, length: 92, width: 13, y: 0.42 },
+  { x: -5620, length: 100, width: 14, y: 0.42 },
+  { x: -5220, length: 82, width: 12, y: 0.42 },
+  { x: -4820, length: 72, width: 12, y: 0.42 },
+  { x: -4420, length: 88, width: 13, y: 0.42 },
+  { x: -4020, length: 96, width: 14, y: 0.42 },
+  { x: -3620, length: 76, width: 12, y: 0.42 },
+  { x: -3220, length: 84, width: 12, y: 0.42 },
+  { x: -2820, length: 90, width: 13, y: 0.42 },
+  { x: -2420, length: 68, width: 11, y: 0.42 },
+  { x: -2020, length: 74, width: 12, y: 0.42 },
   { x: -1660, length: 62, width: 10, y: 0.42 },
-  { x: -660, length: 104, width: 9, y: 0.5, z0: -1460 },
+  { x: -660, length: 104, width: 9, y: 0.5, z0: -2560 },
 ];
 
 export interface Farm {
@@ -86,10 +94,10 @@ export interface Farm {
 }
 
 export const FARMS: Farm[] = [
-  { id: 'farm-a', name: 'Kessler Farm', x: -1260, z: -760, w: 150, d: 104, height: 5.2, crop: 'wheat' },
-  { id: 'farm-b', name: 'Bramble Field', x: 220, z: -1030, w: 132, d: 92, height: 4.0, crop: 'green' },
-  { id: 'farm-c', name: 'Eastwind Acres', x: 1430, z: -1960, w: 150, d: 108, height: 5.0, crop: 'soil' },
-  { id: 'farm-d', name: 'Northlake Farm', x: -260, z: -2440, w: 134, d: 94, height: 6.0, crop: 'wheat' },
+  { id: 'farm-a', name: 'Kessler Farm', x: -1260, z: -1860, w: 150, d: 104, height: 5.2, crop: 'wheat' },
+  { id: 'farm-b', name: 'Bramble Field', x: 220, z: -2130, w: 132, d: 92, height: 4.0, crop: 'green' },
+  { id: 'farm-c', name: 'Eastwind Acres', x: 1430, z: -3060, w: 150, d: 108, height: 5.0, crop: 'soil' },
+  { id: 'farm-d', name: 'Northlake Farm', x: -260, z: -3540, w: 134, d: 94, height: 6.0, crop: 'wheat' },
 ];
 
 export interface TownDef {
@@ -104,15 +112,15 @@ export interface TownDef {
 export const PINEHAVEN: TownDef = {
   name: 'Pinehaven',
   xs: [650, 750, 850, 950, 1050, 1150],
-  zs: [-1600, -1500, -1400, -1300, -1200],
-  mainZ: -1400,
+  zs: [-2700, -2600, -2500, -2400, -2300],
+  mainZ: -2500,
   roadHalf: 4,
   mainHalf: 5,
 };
 
 export const RUSTWATER: TownDef = {
   name: 'Rustwater',
-  xs: [1600, 1720, 1840, 1960, 2080, 2200],
+  xs: [3000, 3120, 3240, 3360, 3480, 3600],
   zs: [1120, 1240, 1360, 1480, 1600, 1720],
   mainZ: 1360,
   roadHalf: 4.5,
@@ -340,4 +348,4 @@ export const START_TIME_HOURS = 17.9; // golden hour, shortly before sunset
 export const DAY_LENGTH_SECONDS = 1440; // 24 real minutes = 24 game hours (1 min/sec)
 
 // All displays are landscape on iPhone.
-export const SPAWN = { x: -600, z: 1722, heading: Math.PI };
+export const SPAWN = { x: -256, z: 2382, heading: Math.PI };

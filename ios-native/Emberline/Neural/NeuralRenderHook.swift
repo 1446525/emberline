@@ -34,46 +34,7 @@ extension NeuralRenderingEngine: NeuralRenderHooks {
         p.detailAmount = decision.detailAmount
         p.useAO = decision.ambientOcclusion
         p.useFrameGen = decision.useFrameGen
-        p.useNeuralSR = decision.useNeuralSR
         return p
-    }
-
-    // MARK: - Core ML super-resolution hooks
-
-    func neuralSRCaptureTarget(contentWidth: Int, contentHeight: Int) -> MTLTexture? {
-        superResolution.captureTarget(contentWidth: contentWidth, contentHeight: contentHeight)
-    }
-
-    func neuralSRSubmitCapture(commandBuffer: MTLCommandBuffer) {
-        superResolution.submitCapture(commandBuffer: commandBuffer)
-    }
-
-    func neuralSRPresentTexture() -> MTLTexture? {
-        superResolution.presentTexture()
-    }
-
-    func neuralSRContentRegion() -> SIMD4<Float> {
-        superResolution.presentRegion()
-    }
-
-    /// Renderer hook: capture the finished frame for Core ML frame interpolation.
-    func neuralCaptureFrame(commandBuffer: MTLCommandBuffer, texture: MTLTexture) {
-        guard frameGen.activeBackend == .rife,
-              let captureBuf = frameGen.acquireCaptureBuffer() else { return }
-
-        // Buffers are created with IOSurface and Metal compatibility attributes, so capture
-        // writes directly into the exact pixel buffer Core ML will read after completion.
-        guard let dst = frameGen.makeCaptureTexture(for: captureBuf) else { return }
-
-        superResolution.encode(commandBuffer: commandBuffer, input: texture, output: dst, amount: 0, sceneLuma: nil, lumaWidth: 0, lumaHeight: 0)
-
-        let intensity = lastPresentedDecision?.frameGenIntensity ?? 50
-        commandBuffer.addCompletedHandler { [weak self] _ in
-            guard let self else { return }
-            DispatchQueue.main.async {
-                self.frameGen.recordRenderedFrame(pixelBuffer: captureBuf, intensity: intensity)
-            }
-        }
     }
 
     /// Renderer hook: the frame was committed. Record the real metrics.
@@ -82,7 +43,6 @@ extension NeuralRenderingEngine: NeuralRenderHooks {
         let cpuMs = monitor.beginFrame()
         monitor.recordCPU(ms: cpuMs)
         monitor.recordGPU(seconds: gpuSeconds)
-        monitor.presentedTick(now)
         _ = viewProjection
         _ = useMetalFX
         guard let decision = lastPresentedDecision else { return }

@@ -24,12 +24,13 @@ enum NeuralGraphicsQuality: String, Codable, CaseIterable, Identifiable {
 }
 
 enum FrameGenMethod: String, Codable, CaseIterable, Identifiable {
-    case off, auto, videoToolbox, rife
+    case off, auto, metalFX, videoToolbox, rife
     var id: String { rawValue }
     var title: String {
         switch self {
         case .off: return "Off"
         case .auto: return "Auto (best available)"
+        case .metalFX: return "MetalFX Frame Interpolator"
         case .videoToolbox: return "VideoToolbox low-latency"
         case .rife: return "RIFE 4.25 Lite (Core ML)"
         }
@@ -42,8 +43,8 @@ enum UpscalerChoice: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .off: return "Off (native resolution)"
-        case .metalFX: return "MetalFX Temporal"
-        case .neural: return "PiperSR 2× (AI, Core ML)"
+        case .metalFX: return "MetalFX Temporal Denoised"
+        case .neural: return "Neural Super-Resolution"
         }
     }
 }
@@ -51,11 +52,12 @@ enum UpscalerChoice: String, Codable, CaseIterable, Identifiable {
 struct NeuralGraphicsSettings: Codable, Equatable {
     // Rendering quality
     var preset: GraphicsPreset = .balanced
-    /// Internal render scale relative to the drawable (0.5 ... 1.0). Layout: width x height in landscape.
+    /// Internal render scale relative to the 1080p-capped drawable (0.5 ... 1.0). Layout: width x height in landscape.
+    /// The internal render is capped at 720p and upscaled into the output.
     var renderScale: Float = 0.75
     var dynamicResolution: Bool = true
     var temporalUpscaling: Bool = true
-    var upscaler: UpscalerChoice = .neural
+    var upscaler: UpscalerChoice = .metalFX
     var neuralSuperResolution: Bool = true
     var neuralDetailEnhancement: Bool = true
     var neuralDenoising: Bool = true
@@ -74,47 +76,11 @@ struct NeuralGraphicsSettings: Codable, Equatable {
     var artifactCorrection: Bool = true
 
     // Performance
-    var maxFPS: Int = 10000
     var performanceOverlay: Bool = false
     var automaticQuality: Bool = true
     var thermalAware: Bool = true
-    /// Persisted settings layout. Version 2 moves existing installs to the bundled Core ML
-    /// super-resolution upscaler once.
-    var settingsRevision: Int = 2
 
-    static let minFPS = 30
-    static let maxAllowedFPS = 10000
     static let defaults = NeuralGraphicsSettings()
-
-    init() {}
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let d = NeuralGraphicsSettings.defaults
-        preset = try c.decodeIfPresent(GraphicsPreset.self, forKey: .preset) ?? d.preset
-        renderScale = try c.decodeIfPresent(Float.self, forKey: .renderScale) ?? d.renderScale
-        dynamicResolution = try c.decodeIfPresent(Bool.self, forKey: .dynamicResolution) ?? d.dynamicResolution
-        temporalUpscaling = try c.decodeIfPresent(Bool.self, forKey: .temporalUpscaling) ?? d.temporalUpscaling
-        upscaler = try c.decodeIfPresent(UpscalerChoice.self, forKey: .upscaler) ?? d.upscaler
-        neuralSuperResolution = try c.decodeIfPresent(Bool.self, forKey: .neuralSuperResolution) ?? d.neuralSuperResolution
-        neuralDetailEnhancement = try c.decodeIfPresent(Bool.self, forKey: .neuralDetailEnhancement) ?? d.neuralDetailEnhancement
-        neuralDenoising = try c.decodeIfPresent(Bool.self, forKey: .neuralDenoising) ?? d.neuralDenoising
-        rayTracing = try c.decodeIfPresent(Bool.self, forKey: .rayTracing) ?? d.rayTracing
-        reflectionQuality = try c.decodeIfPresent(Float.self, forKey: .reflectionQuality) ?? d.reflectionQuality
-        shadowQuality = try c.decodeIfPresent(Float.self, forKey: .shadowQuality) ?? d.shadowQuality
-        ambientOcclusion = try c.decodeIfPresent(Bool.self, forKey: .ambientOcclusion) ?? d.ambientOcclusion
-        frameGeneration = try c.decodeIfPresent(Bool.self, forKey: .frameGeneration) ?? d.frameGeneration
-        frameGenIntensity = try c.decodeIfPresent(Int.self, forKey: .frameGenIntensity) ?? d.frameGenIntensity
-        frameGenMethod = try c.decodeIfPresent(FrameGenMethod.self, forKey: .frameGenMethod) ?? d.frameGenMethod
-        frameGenQuality = try c.decodeIfPresent(NeuralGraphicsQuality.self, forKey: .frameGenQuality) ?? d.frameGenQuality
-        motionAwareInterpolation = try c.decodeIfPresent(Bool.self, forKey: .motionAwareInterpolation) ?? d.motionAwareInterpolation
-        artifactCorrection = try c.decodeIfPresent(Bool.self, forKey: .artifactCorrection) ?? d.artifactCorrection
-        maxFPS = try c.decodeIfPresent(Int.self, forKey: .maxFPS) ?? d.maxFPS
-        performanceOverlay = try c.decodeIfPresent(Bool.self, forKey: .performanceOverlay) ?? d.performanceOverlay
-        automaticQuality = try c.decodeIfPresent(Bool.self, forKey: .automaticQuality) ?? d.automaticQuality
-        thermalAware = try c.decodeIfPresent(Bool.self, forKey: .thermalAware) ?? d.thermalAware
-        settingsRevision = try c.decodeIfPresent(Int.self, forKey: .settingsRevision) ?? 1
-    }
 
     func clamped() -> NeuralGraphicsSettings {
         var s = self
@@ -122,7 +88,6 @@ struct NeuralGraphicsSettings: Codable, Equatable {
         s.reflectionQuality = min(max(s.reflectionQuality, 0.0), 1.0)
         s.shadowQuality = min(max(s.shadowQuality, 0.0), 1.0)
         s.frameGenIntensity = min(max(s.frameGenIntensity, 0), 100)
-        s.maxFPS = min(max(s.maxFPS, Self.minFPS), Self.maxAllowedFPS)
         return s
     }
 
@@ -131,22 +96,22 @@ struct NeuralGraphicsSettings: Codable, Equatable {
         self.preset = preset
         switch preset {
         case .performance:
-            renderScale = 0.6; dynamicResolution = true; temporalUpscaling = true; upscaler = .neural
+            renderScale = 0.6; dynamicResolution = true; temporalUpscaling = true; upscaler = .metalFX
             neuralSuperResolution = true; neuralDetailEnhancement = false; neuralDenoising = true
             rayTracing = false; reflectionQuality = 0.4; shadowQuality = 0.5; ambientOcclusion = true
             frameGenQuality = .fast
         case .balanced:
-            renderScale = 0.75; dynamicResolution = true; temporalUpscaling = true; upscaler = .neural
+            renderScale = 0.75; dynamicResolution = true; temporalUpscaling = true; upscaler = .metalFX
             neuralSuperResolution = true; neuralDetailEnhancement = true; neuralDenoising = true
             rayTracing = true; reflectionQuality = 0.7; shadowQuality = 0.75; ambientOcclusion = true
             frameGenQuality = .fast
         case .quality:
-            renderScale = 0.9; dynamicResolution = true; temporalUpscaling = true; upscaler = .neural
+            renderScale = 0.9; dynamicResolution = true; temporalUpscaling = true; upscaler = .metalFX
             neuralSuperResolution = true; neuralDetailEnhancement = true; neuralDenoising = true
             rayTracing = true; reflectionQuality = 0.85; shadowQuality = 0.9; ambientOcclusion = true
             frameGenQuality = .balanced
         case .maximum:
-            renderScale = 1.0; dynamicResolution = false; temporalUpscaling = true; upscaler = .neural
+            renderScale = 1.0; dynamicResolution = false; temporalUpscaling = true; upscaler = .metalFX
             neuralSuperResolution = true; neuralDetailEnhancement = true; neuralDenoising = true
             rayTracing = true; reflectionQuality = 1.0; shadowQuality = 1.0; ambientOcclusion = true
             frameGenQuality = .quality
@@ -158,15 +123,8 @@ enum NeuralGraphicsSettingsStore {
     private static let key = "emberline.neuralGraphics.v1"
     static func load() -> NeuralGraphicsSettings {
         guard let data = UserDefaults.standard.data(forKey: key),
-              var decoded = try? JSONDecoder().decode(NeuralGraphicsSettings.self, from: data) else {
+              let decoded = try? JSONDecoder().decode(NeuralGraphicsSettings.self, from: data) else {
             return .defaults
-        }
-        if decoded.settingsRevision < 2 {
-            // Existing installs stored the old default (MetalFX). Move them to the bundled
-            // Core ML super-resolution model once; the user can still pick MetalFX again.
-            decoded.settingsRevision = 2
-            decoded.upscaler = .neural
-            save(decoded)
         }
         return decoded.clamped()
     }
@@ -207,7 +165,6 @@ struct NeuralCapabilityReport: Equatable {
     var physicalMemoryMB: Int = 0
     var osVersion: String = "—"
     var rifeStatus: String = "not loaded"
-    var srStatus: String = "not loaded"
     var metalFXStatus: String = "not checked"
     var rayTracingStatus: String = "not checked"
     var vtStatus: String = "not checked"

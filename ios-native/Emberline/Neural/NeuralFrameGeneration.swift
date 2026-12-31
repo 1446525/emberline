@@ -3,21 +3,20 @@ import CoreML
 import Metal
 import CoreVideo
 import VideoToolbox
-#if canImport(IOSurface)
-import IOSurface
-#endif
+import QuartzCore
 
-/// Real frame generation through RIFE 4.25 Lite Core ML models bundled in the app
-/// (rife_WxH.mlpackage, float16). VideoToolbox can be selected explicitly on supported SDKs,
-/// but its processor output is not yet connected to the renderer's presentation queue.
-/// Everything runs on the device. When no backend is usable the engine reports "off".
+/// Real frame generation. Order of preference: Apple's MetalFX frame interpolator
+/// (`MTLFXFrameInterpolator`, iOS 26+ / Apple 5 GPU, needs the iOS 26 SDK), then VideoToolbox
+/// low-latency frame interpolation (iOS 26+, compiled with `-DENABLE_VT26`), then the bundled
+/// RIFE 4.25 Lite Core ML models (rife_WxH.mlpackage, float16). Everything runs on the device.
+/// When no backend is usable the engine reports "off".
 ///
 /// The settings slider 0...100% is a scheduling policy, not an API parameter: the engine asks
 /// for a generated frame on a fraction of rendered frames that matches the intensity, so the
 /// generated frames fill the gaps between rendered frames without adding more than one
 /// interpolation per rendered frame.
 final class NeuralFrameGeneration {
-    enum Backend: String { case none, videoToolbox, rife }
+    enum Backend: String { case none, metalFX, videoToolbox, rife }
 
     struct Result {
         var backend: Backend = .none
@@ -32,6 +31,11 @@ final class NeuralFrameGeneration {
     private(set) var loadError: String?
     private(set) var generatedCount: Int = 0
     private(set) var generatedTotal: Int = 0
+    /// Number of generated frames that were actually presented to the screen.
+    private(set) var displayedCount: Int = 0
+    /// Model resolution currently loaded by the RIFE backend (the capture/present size).
+    private(set) var activeModelSize: (w: Int, h: Int)?
+    var isPending: Bool { pending }
 
     // VideoToolbox session (iOS 26+).
     private var vtProcessor: AnyObject?
@@ -43,11 +47,13 @@ final class NeuralFrameGeneration {
     private var rifeW = 0
     private var rifeH = 0
     private var rifeModel: MLModel?
+    private var loadedRifeURL: URL?
     private var nextOutputs: [MLMultiArray] = []
     private var renderQueue = DispatchQueue(label: "emberline.frameGen", qos: .userInitiated)
     private var pending = false
-    private var historyEpoch = 0
     private(set) var lastGenerated: CVPixelBuffer?
+    private var lastGeneratedTime: CFTimeInterval = 0
+    private var lastGeneratedToken: Int = 0
     private var outputPool: [CVPixelBuffer] = []
 
     init(device: MTLDevice, modelURLs: [URL]) {
@@ -55,16 +61,11 @@ final class NeuralFrameGeneration {
         self.modelURLs = modelURLs.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    var modelWidth: Int { rifeW }
-    var modelHeight: Int { rifeH }
-
     var availableModelSizes: [(w: Int, h: Int, url: URL)] {
         modelURLs.compactMap { url in
             let name = url.lastPathComponent.replacingOccurrences(of: ".mlmodelc", with: "").replacingOccurrences(of: ".mlpackage", with: "")
             let parts = name.split(separator: "_").last?.split(separator: "x") ?? []
-            guard parts.count == 2, let d0 = Int(parts[0]), let d1 = Int(parts[1]) else { return nil }
-            let h = min(d0, d1)
-            let w = max(d0, d1)
+            guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]) else { return nil }
             return (w, h, url)
         }.sorted { $0.w * $0.h < $1.w * $1.h }
     }
@@ -72,31 +73,55 @@ final class NeuralFrameGeneration {
     /// Picks the bundled model whose resolution best matches the requested internal size.
     func pickModel(forWidth w: Int, height h: Int) -> (w: Int, h: Int, url: URL)? {
         let all = availableModelSizes
-        let reqW = max(w, h)
-        let reqH = min(w, h)
-        let cands = all.filter { $0.w <= reqW + 16 && $0.h <= reqH + 16 }
+        let cands = all.filter { $0.w <= w + 16 && $0.h <= h + 16 }
         if let best = cands.last { return best }
         return all.first
     }
 
     /// Initialises the best backend for the method. Blocking; call from a background thread.
     @discardableResult
-    func configure(method: FrameGenMethod, intensity: Int) -> Result {
+    func configure(method: FrameGenMethod, intensity: Int, quality: NeuralGraphicsQuality = .fast) -> Result {
         if method == .off || intensity <= 0 {
             activeBackend = .none; statusText = "off (disabled or 0%)"
+            activeModelSize = nil
             return Result(backend: .none, statusText: statusText)
         }
-        if method == .videoToolbox {
+        if method == .auto || method == .metalFX {
+            if let r = tryMetalFX() { return r }
+            if method == .metalFX {
+                activeBackend = .none
+                activeModelSize = nil
+                return Result(backend: .none, statusText: statusText)
+            }
+        }
+        if method == .auto || method == .videoToolbox {
             if #available(iOS 26.0, *), let r = tryVideoToolbox() { return r }
-            statusText = "VideoToolbox unavailable: \(vtStatusText)"
-            return Result(backend: .none, statusText: statusText)
+            if method == .videoToolbox && activeBackend == .none {
+                statusText = "VideoToolbox unavailable: \(vtStatusText)"
+                if method == .videoToolbox { return Result(backend: .none, statusText: statusText) }
+            }
         }
         if method == .auto || method == .rife {
-            if let r = loadSmallestRife() { return r }
+            if let r = loadRife(quality: quality) { return r }
         }
         activeBackend = .none
+        activeModelSize = nil
         if statusText == "off" || statusText.isEmpty { statusText = "unavailable: no frame-generation backend" }
         return Result(backend: .none, statusText: statusText)
+    }
+
+    /// Apple's MetalFX frame interpolator (`MTLFXFrameInterpolator`). Needs the iOS 26 SDK
+    /// (Swift 6.2 / Xcode 26) and an Apple 5 family GPU or later. The interpolator itself is
+    /// created lazily by `NeuralFramePresentation` when the real render sizes and formats are known.
+    private func tryMetalFX() -> Result? {
+        guard NeuralDeviceCapabilities.metalFXFrameInterpolatorSupported(device: device) else {
+            statusText = "MetalFX frame interpolator unavailable (needs iOS 26 and Apple 5 GPU)"
+            return nil
+        }
+        activeBackend = .metalFX
+        activeModelSize = nil
+        statusText = "MetalFX Frame Interpolator"
+        return Result(backend: .metalFX, statusText: statusText)
     }
 
     /// Apple's low-latency frame interpolation (VTLowLatencyFrameInterpolationConfiguration and
@@ -126,24 +151,56 @@ final class NeuralFrameGeneration {
         return nil
     }
 
-    private func loadSmallestRife() -> Result? {
-        guard let pick = availableModelSizes.first else { statusText = "no RIFE model in bundle"; return nil }
-        do {
-            let cfg = MLModelConfiguration()
-            cfg.computeUnits = .all
-            let model = try MLModel(contentsOf: pick.url, configuration: cfg)
-            rifeModel = model
-            if let shape = model.modelDescription.inputDescriptionsByName["img0"]?.multiArrayConstraint?.shape, shape.count == 4 {
-                rifeH = shape[2].intValue
-                rifeW = shape[3].intValue
-            } else {
-                rifeW = pick.w
-                rifeH = pick.h
-            }
+    private func adopt(_ model: MLModel, url: URL, fallback: (w: Int, h: Int)) {
+        rifeModel = model
+        loadedRifeURL = url
+        var w = fallback.w, h = fallback.h
+        // Trust the model's real input shape over the file name (WxH vs HxW naming varies).
+        if let constraint = model.modelDescription.inputDescriptionsByName["img0"]?.multiArrayConstraint,
+           constraint.shape.count == 4 {
+            let sh = constraint.shape[2].intValue
+            let sw = constraint.shape[3].intValue
+            if sh > 0 && sw > 0 { h = sh; w = sw }
+        }
+        rifeW = w; rifeH = h
+        activeBackend = .rife
+        activeModelSize = (w, h)
+        statusText = "RIFE 4.25 Lite \(w)x\(h) Core ML"
+    }
+
+    /// Loads a RIFE model sized for the requested quality preset. Larger models give sharper
+    /// interpolated frames but take longer on the Neural Engine.
+    private func loadRife(quality: NeuralGraphicsQuality) -> Result? {
+        let all = availableModelSizes
+        guard !all.isEmpty else { statusText = "no RIFE model in bundle"; return nil }
+        let index: Int
+        switch quality {
+        case .off: index = 0
+        case .fast: index = min(1, all.count - 1)
+        case .balanced: index = min(2, all.count - 1)
+        case .quality: index = min(4, all.count - 1)
+        }
+        let pick = all[index]
+        if loadedRifeURL == pick.url, rifeModel != nil {
+            rifeW = activeModelSize?.w ?? pick.w
+            rifeH = activeModelSize?.h ?? pick.h
             activeBackend = .rife
             statusText = "RIFE 4.25 Lite \(rifeW)x\(rifeH) Core ML"
             return Result(backend: .rife, statusText: statusText)
+        }
+        let cfg = MLModelConfiguration()
+        cfg.computeUnits = .all
+        do {
+            let model = try MLModel(contentsOf: pick.url, configuration: cfg)
+            adopt(model, url: pick.url, fallback: (pick.w, pick.h))
+            return Result(backend: .rife, statusText: statusText)
         } catch {
+            // A .mlpackage copied as a resource is not compiled yet; compile it once and retry.
+            if pick.url.pathExtension == "mlpackage", let compiled = try? MLModel.compileModel(at: pick.url),
+               let model = try? MLModel(contentsOf: compiled, configuration: cfg) {
+                adopt(model, url: pick.url, fallback: (pick.w, pick.h))
+                return Result(backend: .rife, statusText: statusText)
+            }
             loadError = "RIFE load failed: \(error.localizedDescription)"
             statusText = loadError ?? "RIFE load failed"
             return nil
@@ -163,62 +220,6 @@ final class NeuralFrameGeneration {
         return st == kCVReturnSuccess ? pb : nil
     }
 
-    // MARK: - Frame Capture Helpers
-
-    private var captureBufferA: CVPixelBuffer?
-    private var captureBufferB: CVPixelBuffer?
-    private var useBufferA = true
-    private var lastCapturedBuffer: CVPixelBuffer?
-
-    func acquireCaptureBuffer() -> CVPixelBuffer? {
-        // Core ML reads the last submitted pair on renderQueue. Do not recycle either
-        // capture buffer until inference has finished and pending is cleared on main.
-        guard !pending else { return nil }
-        let w = rifeW > 0 ? rifeW : 320
-        let h = rifeH > 0 ? rifeH : 192
-        if useBufferA {
-            if captureBufferA == nil || CVPixelBufferGetWidth(captureBufferA!) != w || CVPixelBufferGetHeight(captureBufferA!) != h {
-                captureBufferA = makeBuffer(width: w, height: h)
-            }
-            useBufferA = false
-            return captureBufferA
-        } else {
-            if captureBufferB == nil || CVPixelBufferGetWidth(captureBufferB!) != w || CVPixelBufferGetHeight(captureBufferB!) != h {
-                captureBufferB = makeBuffer(width: w, height: h)
-            }
-            useBufferA = true
-            return captureBufferB
-        }
-    }
-
-    func makeCaptureTexture(for pixelBuffer: CVPixelBuffer) -> MTLTexture? {
-        let w = CVPixelBufferGetWidth(pixelBuffer)
-        let h = CVPixelBufferGetHeight(pixelBuffer)
-        #if canImport(IOSurface)
-        if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
-            desc.usage = [.shaderWrite, .shaderRead, .renderTarget]
-            return device.makeTexture(descriptor: desc, iosurface: surface, plane: 0)
-        }
-        #endif
-        return nil
-    }
-
-    func recordRenderedFrame(pixelBuffer: CVPixelBuffer, intensity: Int) {
-        guard activeBackend == .rife else { return }
-        if let prev = lastCapturedBuffer, shouldGenerate(intensity: intensity) {
-            submit(previous: prev, current: pixelBuffer, intensity: intensity)
-        }
-        lastCapturedBuffer = pixelBuffer
-    }
-
-    func resetHistory() {
-        historyEpoch += 1
-        lastCapturedBuffer = nil
-        lastGenerated = nil
-        generatedQueue.removeAll()
-    }
-
     /// True when a new frame may be generated for this rendered frame. The intensity slider
     /// decides the cadence: 100% = every rendered frame gets one generated frame between it and
     /// the next; 50% = every second; 25% = every fourth; 1...100 maps linearly.
@@ -231,12 +232,11 @@ final class NeuralFrameGeneration {
     }
 
     /// Asynchronously generates the intermediate frame between `previous` and `current`
-    /// (both BGRA8, any size; they are resampled to the model size). Result appears in
-    /// `takeGeneratedFrame()` on the main thread on a later tick.
-    func submit(previous: CVPixelBuffer, current: CVPixelBuffer, intensity: Int) {
+    /// (both BGRA8, any size; they are resampled to the model size). The result is tagged with
+    /// `token` and appears in `peekGeneratedFrame(token:maxAge:)` on the main thread on a later tick.
+    func submit(previous: CVPixelBuffer, current: CVPixelBuffer, intensity: Int, token: Int) {
         guard activeBackend == .rife, let model = rifeModel, !pending else { return }
         pending = true
-        let epoch = historyEpoch
         let w = rifeW, h = rifeH
         renderQueue.async { [weak self] in
             guard let self else { return }
@@ -257,9 +257,10 @@ final class NeuralFrameGeneration {
                 }
             }
             DispatchQueue.main.async {
-                if epoch == self.historyEpoch, let r = result {
+                if let r = result {
                     self.lastGenerated = r
-                    self.generatedQueue.append(r)
+                    self.lastGeneratedTime = CACurrentMediaTime()
+                    self.lastGeneratedToken = token
                     self.generatedCount += 1
                     self.generatedTotal += 1
                 }
@@ -268,22 +269,34 @@ final class NeuralFrameGeneration {
         }
     }
 
-    private var generatedQueue: [CVPixelBuffer] = []
-
-    var hasGeneratedFrame: Bool {
-        lastGenerated != nil || !generatedQueue.isEmpty
+    /// Main thread: returns the generated frame for `token` while it is still fresh enough to be
+    /// shown between the two rendered frames it was interpolated from, without consuming it.
+    func peekGeneratedFrame(token: Int, maxAge: CFTimeInterval = 0.25) -> CVPixelBuffer? {
+        guard let f = lastGenerated, lastGeneratedToken == token else { return nil }
+        if CACurrentMediaTime() - lastGeneratedTime > maxAge { return nil }
+        return f
     }
 
-    /// Main thread: returns and clears the most recent generated frame.
-    func takeGeneratedFrame() -> CVPixelBuffer? {
-        if !generatedQueue.isEmpty {
-            let f = generatedQueue.removeFirst()
-            if generatedQueue.isEmpty { lastGenerated = nil }
-            return f
-        }
-        let f = lastGenerated
+    /// Main thread: clears the generated frame once it has been presented.
+    func consumeGeneratedFrame(token: Int) {
+        guard lastGeneratedToken == token else { return }
         lastGenerated = nil
-        return f
+    }
+
+    /// Main thread: drops any generated frame that is no longer going to be presented.
+    func discardGeneratedFrame() {
+        lastGenerated = nil
+    }
+
+    /// Main thread: called when a generated frame was presented to the screen.
+    func noteGeneratedFrameDisplayed() {
+        displayedCount += 1
+    }
+
+    /// Main thread: called when the GPU interpolator encoded a candidate frame.
+    func noteGeneratedFrameSubmitted() {
+        generatedCount += 1
+        generatedTotal += 1
     }
 
     // MARK: - Core ML helpers (float16 [1,3,H,W], values in [-1,1])

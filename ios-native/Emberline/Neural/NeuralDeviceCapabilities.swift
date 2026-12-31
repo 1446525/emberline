@@ -20,33 +20,47 @@ enum NeuralDeviceCapabilities {
             r.rayTracingStatus = device.supportsRaytracing ? "Metal 3 hardware ray tracing" : "unsupported on this GPU (SSR fallback)"
         }
         #if os(iOS) && !targetEnvironment(simulator)
-        // MetalFX temporal scaler: iOS 16+, device check via supportsFamily / isSupported.
-        if #available(iOS 16.0, *) {
-            let desc = MTLFXTemporalScalerDescriptor()
+        // MetalFX temporal denoised scaler (iOS 26+, Xcode 26 SDK), falling back to the temporal scaler.
+        var metalFXOK = false
+        var metalFXLabel = "not supported"
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let desc = MTLFXTemporalDenoisedScalerDescriptor()
             desc.inputWidth = 640; desc.inputHeight = 360
             desc.outputWidth = 1280; desc.outputHeight = 720
-            desc.colorTextureFormat = .rgba16Float
+            desc.colorTextureFormat = .bgra8Unorm
             desc.depthTextureFormat = .depth32Float
             desc.motionTextureFormat = .rgba16Float
-            desc.outputTextureFormat = .rgba16Float
-            r.metalFXTemporal = MTLFXTemporalScalerDescriptor.supportsDevice(device)
-            r.metalFXStatus = r.metalFXTemporal ? "MTLFXTemporalScaler supported" : "not supported"
-        }
-        // MetalFX frame interpolator: iOS 26 (needs the iOS 26 SDK; off for this build).
-        r.metalFXFrameInterpolator = false
-        #if ENABLE_VT26
-        if #available(iOS 26.0, *) {
-            let d = MTLFXFrameInterpolatorDescriptor()
-            d.inputWidth = 640; d.inputHeight = 360
-            d.outputWidth = 1280; d.outputHeight = 720
-            d.colorTextureFormat = .bgra8Unorm
-            d.outputTextureFormat = .bgra8Unorm
-            d.depthTextureFormat = .depth32Float
-            d.motionTextureFormat = .rg32Float
-            d.deltaTime = 1.0 / 60.0
-            r.metalFXFrameInterpolator = MTLFXFrameInterpolatorDescriptor.supportsDevice(device)
+            desc.outputTextureFormat = .bgra8Unorm
+            desc.diffuseAlbedoTextureFormat = .bgra8Unorm
+            desc.specularAlbedoTextureFormat = .bgra8Unorm
+            desc.normalTextureFormat = .rgba16Float
+            desc.roughnessTextureFormat = .r8Unorm
+            if MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device) {
+                metalFXOK = true
+                metalFXLabel = "MTLFXTemporalDenoisedScaler supported"
+            }
         }
         #endif
+        if !metalFXOK {
+            if #available(iOS 16.0, *) {
+                let desc = MTLFXTemporalScalerDescriptor()
+                desc.inputWidth = 640; desc.inputHeight = 360
+                desc.outputWidth = 1280; desc.outputHeight = 720
+                desc.colorTextureFormat = .bgra8Unorm
+                desc.depthTextureFormat = .depth32Float
+                desc.motionTextureFormat = .rg32Float
+                desc.outputTextureFormat = .bgra8Unorm
+                if MTLFXTemporalScalerDescriptor.supportsDevice(device) {
+                    metalFXOK = true
+                    metalFXLabel = "MTLFXTemporalScaler supported (denoised unavailable)"
+                }
+            }
+        }
+        r.metalFXTemporal = metalFXOK
+        r.metalFXStatus = metalFXLabel
+        // MetalFX frame interpolator: iOS 26+ and an Apple 5 family GPU or later (Xcode 26 SDK).
+        r.metalFXFrameInterpolator = metalFXFrameInterpolatorSupported(device: device)
         #endif
         // Neural Engine core count: Core ML capability API (iOS 18+, macOS 15+).
         if #available(iOS 18.0, *) {
@@ -76,6 +90,19 @@ enum NeuralDeviceCapabilities {
         _ = os
         return r
     }
+
+    /// Runtime support check for MetalFX's frame interpolator. Compiled only with the iOS 26 SDK
+    /// (Swift 6.2 / Xcode 26), where `MTLFXFrameInterpolator` exists; on older SDKs and the
+    /// Simulator there is no MetalFX frame interpolator and the engine falls back to the other
+    /// frame-generation backends.
+    static func metalFXFrameInterpolatorSupported(device: MTLDevice) -> Bool {
+        #if os(iOS) && !targetEnvironment(simulator) && compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            return MTLFXFrameInterpolatorDescriptor.supportsDevice(device)
+        }
+        #endif
+        return false
+    }
 }
 
 
@@ -91,7 +118,7 @@ enum NeuralModelLocator {
         ]
         for c in candidates {
             guard let dir = c, let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
-            if names.contains(where: { ($0.hasPrefix("rife_") || $0.hasPrefix("pipersr_")) && ($0.hasSuffix(".mlpackage") || $0.hasSuffix(".mlmodelc")) }) { return dir }
+            if names.contains(where: { $0.hasPrefix("rife_") && ($0.hasSuffix(".mlpackage") || $0.hasSuffix(".mlmodelc")) }) { return dir }
         }
         return nil
     }

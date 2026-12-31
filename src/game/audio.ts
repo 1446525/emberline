@@ -230,5 +230,21 @@ export class AudioSystem {
   }
   alarm(): void { this.tone(880, 0.2, 0.08, 'square', 660); this.tone(660, 0.2, 0.08, 'square', 880, 0.2); }
   thunder(): void { this.noiseBurst(1.8, 0.4, 'lowpass', 380, 60, 0.6); }
+  clang(): void {
+    this.noiseBurst(0.42, 0.36, 'bandpass', 1900, 420, 1.2);
+    this.tone(135, 0.34, 0.24, 'square', 64);
+    this.tone(360, 0.22, 0.1, 'triangle', 190, 0.02);
+  }
+  rummage(): void {
+    this.noiseBurst(0.55, 0.2, 'bandpass', 880, 460, 0.7);
+    this.noiseBurst(0.34, 0.14, 'bandpass', 2500, 1200, 1.1, 0.12);
+  }
+  beep(): void { this.tone(980, 0.08, 0.09, 'triangle', 1040); }
+  vend(): void {
+    this.tone(140, 0.22, 0.16, 'square', 58);
+    this.noiseBurst(0.28, 0.12, 'lowpass', 620, 220, 0.8);
+    this.tone(880, 0.09, 0.07, 'triangle', 1180, 0.16);
+  }
+  phone(): void { this.tone(660, 0.1, 0.08, 'triangle', 880); this.tone(880, 0.14, 0.08, 'triangle', 660, 0.12); }
   dispose(): void { try { this.ctx?.close(); } catch { /* ignore */ } this.ctx = null; this.started = false; }
 }

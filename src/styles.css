@@ -97,6 +97,7 @@ body.pointer-locked #game-canvas { cursor: none; }
 .status-row { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(8, 11, 17, 0.66); border: 1px solid rgba(255,255,255,0.08); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; color: #f4e8d6; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 .status-row .dot { color: var(--ember); }
 #ui-loc { color: var(--ember-soft, #ffbf7a); }
+.floor-chip { display: inline-flex; align-items: center; padding: 3px 11px; border-radius: 999px; background: rgba(8, 11, 17, 0.72); border: 1px solid rgba(255, 180, 90, 0.5); color: #ffd8a3; font-size: 0.72rem; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; box-shadow: 0 4px 12px rgba(0,0,0,0.4); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 .bars { display: flex; flex-direction: column; gap: 4px; width: 148px; }
 .bar { height: 8px; border-radius: 6px; background: rgba(6, 9, 14, 0.72); overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1); }
 .bar i { display: block; height: 100%; width: 100%; border-radius: 6px; transition: width 0.18s linear; }
@@ -275,6 +276,7 @@ body.pointer-locked #game-canvas { cursor: none; }
 .set-row label { flex: 1.1; color: #d8dfe8; }
 .set-row input[type=range] { flex: 1.2; min-width: 70px; accent-color: var(--ember); height: 22px; }
 .set-row .set-val { width: 46px; text-align: right; font-weight: 800; color: #ffd9a8; font-size: 0.76rem; }
+.set-note { margin: -2px 0 8px; font-size: 0.7rem; line-height: 1.35; color: #93a0b0; }
 .seg { display: flex; flex-wrap: wrap; gap: 3px; background: rgba(0,0,0,0.35); border-radius: 9px; padding: 3px; }
 .seg-btn { appearance: none; border: 0; cursor: pointer; background: transparent; color: #b8c2ce; padding: 6px 9px; border-radius: 7px; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.03em; }
 .seg-btn.active { background: linear-gradient(180deg, #ffb057, var(--ember)); color: #1c0f04; }
@@ -297,7 +299,7 @@ body.pointer-locked #game-canvas { cursor: none; }
 .dialog-speaker { font-size: 0.68rem; letter-spacing: 0.2em; text-transform: uppercase; font-weight: 900; color: var(--ember-soft, #ffbf7a); }
 .dialog-title { display: none; }
 .dialog-text { margin: 5px 0 11px; font-size: 0.95rem; line-height: 1.45; color: #f6efe4; max-height: 30vh; overflow-y: auto; }
-.dialog-options { display: flex; flex-direction: column; gap: 6px; }
+.dialog-options { display: flex; flex-direction: column; gap: 6px; max-height: min(46vh, 340px); overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .dialog-opt { appearance: none; display: flex; justify-content: space-between; align-items: center; gap: 12px; cursor: pointer; text-align: left; padding: 9px 13px; border-radius: 10px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); color: #f4eadc; font-size: 0.86rem; font-weight: 700; }
 .dialog-opt:hover:not(:disabled) { background: rgba(255, 160, 70, 0.16); border-color: rgba(255, 170, 90, 0.5); }
 .dialog-opt.primary { background: linear-gradient(180deg, rgba(255, 170, 85, 0.95), rgba(225, 100, 20, 0.95)); color: #1d1004; border-color: transparent; }

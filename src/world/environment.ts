@@ -319,15 +319,16 @@ const WATER_FRAG = /* glsl */`
 
 interface MountainSpec { x: number; z: number; r: number; h: number; seed: number; snow?: boolean; sides?: number }
 const MOUNTAIN_SPECS: MountainSpec[] = [
-  { x: -3800, z: -6400, r: 2400, h: 860, seed: 1, snow: true },
-  { x: -1000, z: -6900, r: 2600, h: 1120, seed: 2, snow: true },
-  { x: 1900, z: -6600, r: 2200, h: 960, seed: 3, snow: true },
-  { x: 4600, z: -5800, r: 2300, h: 800, seed: 4 },
-  { x: 6700, z: -2700, r: 2400, h: 640, seed: 5 },
-  { x: 6800, z: 1600, r: 2500, h: 540, seed: 6 },
-  { x: -6800, z: -2600, r: 2600, h: 760, seed: 7, snow: true },
-  { x: -6600, z: 900, r: 2200, h: 580, seed: 8 },
-  { x: 6200, z: 5200, r: 2300, h: 480, seed: 9 },
+  { x: -6800, z: -8400, r: 2600, h: 980, seed: 1, snow: true },
+  { x: -1800, z: -9000, r: 2800, h: 1280, seed: 2, snow: true },
+  { x: 3200, z: -8800, r: 2500, h: 1100, seed: 3, snow: true },
+  { x: 7800, z: -7600, r: 2600, h: 920, seed: 4 },
+  { x: 9300, z: -3600, r: 2700, h: 740, seed: 5 },
+  { x: 9500, z: 2400, r: 2800, h: 660, seed: 6 },
+  { x: -9300, z: -3600, r: 2800, h: 880, seed: 7, snow: true },
+  { x: -9400, z: 1400, r: 2500, h: 680, seed: 8 },
+  { x: 8200, z: 7400, r: 2600, h: 600, seed: 9 },
+  { x: -3600, z: 9200, r: 2600, h: 560, seed: 10 },
 ];
 
 export class Environment {
@@ -454,7 +455,7 @@ export class Environment {
       },
       vertexShader: WATER_VERT, fragmentShader: WATER_FRAG, toneMapped: true,
     });
-    const waterGeo = new THREE.PlaneGeometry(13000, 13000, 90, 90);
+    const waterGeo = new THREE.PlaneGeometry(WORLD.size + 8000, WORLD.size + 8000, 90, 90);
     this.water = new THREE.Mesh(waterGeo, this.waterMat);
     this.water.rotation.x = -Math.PI / 2;
     this.water.position.y = WORLD.waterY;
@@ -483,7 +484,7 @@ export class Environment {
     this.rain.renderOrder = 20;
     scene.add(this.rain);
 
-    // --- Distant mountains beyond the playable 8 x 8 km region ---
+    // --- Distant mountains beyond the playable 14 x 14 km region ---
     const mg = this.buildMountains();
     this.backdropMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, toneMapped: true });
     this.backdrop = new THREE.Mesh(mg, this.backdropMat);

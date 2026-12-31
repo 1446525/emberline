@@ -31,7 +31,7 @@ main.ts
 ## World generation
 
 - `config.ts` defines `WORLD` (8000 m × 8000 m, 20 chunks per axis, 400 m chunks), city grid constants, `VEHICLE_SPECS`, `WEAPON_BY_ID`, `QUALITY_PRESETS` and `DEFAULT_SETTINGS`.
-- `world/layout.ts` fixes the city grid (`CITY.lines = 25`, 400 m city extent 400…4000), special sites (`SPECIAL_SITES`: safehouse, armory, Harborlight Diner, Calloway Auto, 3rd Precinct, Meridian Spire, Rustwater Diner), points of interest (`POI`), harbor basin, lake, bridge, collectible positions and story anchors.
+- `world/layout.ts` fixes the city grid (`CITY.lines = 48`, 8.4 km city extent −7000…1448 × −1500…6948 inside a 14 km world), special sites (`SPECIAL_SITES`: safehouse, armory, Harborlight Diner, Calloway Auto, 3rd Precinct, Meridian Spire, Rustwater Diner), points of interest (`POI`), harbor basin, lake, bridge, collectible positions and story anchors.
 - `world/terrain.ts` provides analytic height (`terrainHeight`), walkable floor height including piers/bridge/tunnel/interiors (`groundHeightAt(x, z, entityY)`), region classification (`regionAt`) and surface types for footsteps/audio.
 - `world/roads.ts` builds a 1,299-node / 1,926-edge road graph (city streets, rural roads, dirt tracks, the Sable Bridge, tunnel), lane polylines, traffic routing (`findRoute`, `findPointRoute`, `chooseNextEdge`), lane poses and signal phases.
 - `world/chunks.ts` streams chunks by ring around the player. Each chunk is built once with a high-detail and a low-detail bucket; `applyLod` hides the bucket that is not needed. Chunks outside the radius are disposed. City chunks are built by `city.ts`, rural/desert chunks by `wild.ts`; both write colliders into `CollisionWorld` when active.

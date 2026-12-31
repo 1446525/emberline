@@ -5,8 +5,12 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { FilmGradeShader } from '../world/postfx';
 import {
-  CITY, DEFAULT_SETTINGS, GAME_VERSION, QUALITY_PRESETS, SPAWN, START_TIME_HOURS, VEHICLE_SPECS, WEAPONS, WEAPON_BY_ID, WORLD,
+  AIRSTRIP, CITY, DEFAULT_SETTINGS, FARMS, GAME_VERSION, LAKE, PINEHAVEN, QUALITY_PRESETS, REFINERY, RUSTWATER, SPAWN, START_TIME_HOURS,
+  VEHICLE_SPECS, WEAPONS, WEAPON_BY_ID, WORLD,
   type QualityId, type QualityPreset, type Settings, type WeaponSpec,
 } from '../config';
 import { angleDelta, clamp, hash2, lerp } from '../core/rng';
@@ -16,7 +20,8 @@ import { ChunkManager } from '../world/chunks';
 import { Environment, type WeatherId } from '../world/environment';
 import { districtAtPoint } from '../world/city';
 import { groundHeightAt, regionAt, surfaceTypeAt, terrainHeight, WATER_LEVEL } from '../world/terrain';
-import { blockBounds, cityNodeExists, COLLECTIBLES, inHarborWater, POI, SPECIAL_SITES, type SpecialSite } from '../world/layout';
+import { blockBounds, cityNodeExists, cityZLine, COLLECTIBLES, inHarborWater, POI, SPECIAL_SITES, type SpecialSite } from '../world/layout';
+import { allBuildings, buildingByKey, buildingCount, buildingSummary, interiorHandleForBuilding, nearbyBuildings, nearestBuildingDoor, type BuildingRecord } from '../world/buildings';
 import { ParticleSystem } from '../world/particles';
 import { Input, type ActionName, type InputSnapshot } from './input';
 import { GameUI, formatTime, type DialogOption, type PanelName } from './ui';
@@ -28,9 +33,12 @@ import { PedManager, turnToward, type Ped } from './pedestrians';
 import { TrafficManager } from './traffic';
 import { PoliceSystem } from './police';
 import { InteriorManager, INTERIORS, INTERIOR_Y, type InteriorId } from './interiors';
+import { STREET_COOLDOWN, STREET_KIND_LABELS, StreetManager, streetPropPrompt, taxiDestinations, type StreetProp, type TaxiDestination } from './street';
 import { MISSION_BY_ID, MISSION_DEFS, MissionSystem, type MissionCtx, type MissionDef } from './missions';
 import { drawMinimap, drawWorldMap, type MapMarker } from './mapview';
 import { ROADS } from '../world/roads';
+import { OUTFIT_COLORS, SHOP_GREETINGS, shopItems, type ShopItemDef, type ShopSite } from '../world/shops';
+import { containerLabel } from './interiorContent';
 
 type GameState = 'title' | 'loading' | 'playing';
 
@@ -39,6 +47,7 @@ const SETTINGS_KEY = 'emberline.settings.v1';
 const NPC_START_IDS = new Set(['homecoming', 'ledger', 'undertow', 'rustwater', 'emberline', 'courier', 'bounty']);
 const IDLE_HANDBRAKE = vehControls(0, 0, 0, true);
 const DOOR_SITES = SPECIAL_SITES.filter((s) => s.interiorId && s.kind !== 'tower');
+const TAXI_FARE = 25;
 
 interface PlayerState {
   x: number; y: number; z: number;
@@ -53,7 +62,7 @@ interface PlayerState {
   armor: number;
   stamina: number;
   inVehicle: VehicleEntity | null;
-  insideInterior: InteriorId | null;
+  insideInterior: InteriorId | string | null;
   interiorReturn: { x: number; z: number; heading: number } | null;
   weaponIndex: number;
   owned: Set<string>;
@@ -61,6 +70,10 @@ interface PlayerState {
   reserve: Record<string, number>;
   medkits: number;
   cash: number;
+  bank: number;
+  hairstyle: string;
+  hat: string;
+  outfit: string;
   fireT: number;
   reloadT: number;
   stepT: number;
@@ -70,10 +83,12 @@ interface PlayerState {
 
 interface SaveData {
   v: number;
-  cash: number; health: number; armor: number;
+  cash: number; bank?: number; health: number; armor: number;
   owned: string[]; mag: Record<string, number>; reserve: Record<string, number>; medkits: number;
+  hairstyle?: string; hat?: string; outfit?: string;
   caches: string[];
   completed: string[]; flags: Record<string, boolean>; bestRace: number;
+  bestStadium?: number; bestMarket?: number;
   x: number; z: number; heading: number;
   timeHours: number; weather: string;
   playtime: number;
@@ -98,6 +113,8 @@ export class Game {
   readonly camera: THREE.PerspectiveCamera;
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
+  private gradePass: ShaderPass;
+  private gtaoPass: GTAOPass | null = null;
   readonly mats: GameMaterials;
   readonly collision = new CollisionWorld();
   readonly worldRoot = new THREE.Group();
@@ -116,16 +133,26 @@ export class Game {
   readonly traffic: TrafficManager;
   readonly police: PoliceSystem;
   readonly interiors: InteriorManager;
+  readonly street: StreetManager;
   readonly missions = new MissionSystem();
   rhea!: HumanRig;
   private fx!: ParticleSystem;
   private sparks!: ParticleSystem;
+  private seatedProp: StreetProp | null = null;
+  private taxiRide: {
+    taxi: VehicleEntity;
+    points: Array<{ x: number; z: number }>;
+    idx: number;
+    speed: number;
+    dest: TaxiDestination;
+    heading: number;
+  } | null = null;
 
   readonly player: PlayerState = {
     x: SPAWN.x, y: 0, z: SPAWN.z, vx: 0, vy: 0, vz: 0, heading: SPAWN.heading, onGround: true, swimming: false,
     sprinting: false, aiming: false, alive: true, health: 100, maxHealth: 100, armor: 0, stamina: 1,
     inVehicle: null, insideInterior: null, interiorReturn: null, weaponIndex: 1, owned: new Set(['fists', 'pistol']),
-    mag: { pistol: 12 }, reserve: { pistol: 36 }, medkits: 1, cash: 0, fireT: 0, reloadT: 0, stepT: 0, hurtFlashT: 0, hurtCooldown: 0,
+    mag: { pistol: 12 }, reserve: { pistol: 36 }, medkits: 1, cash: 0, bank: 0, hairstyle: 'short', hat: '', outfit: 'original', fireT: 0, reloadT: 0, stepT: 0, hurtFlashT: 0, hurtCooldown: 0,
   };
 
   // Camera
@@ -151,6 +178,7 @@ export class Game {
   private inp!: InputSnapshot;
   private panel: PanelName = null;
   private dialogActions: Record<string, () => void> = {};
+  private elevatorDialogOpen = false;
   private pendingStartLoad = false;
   private lastPromptKey: string | null = null;
   private fpsAccum = 0; private fpsFrames = 0; private fps = 0;
@@ -169,6 +197,8 @@ export class Game {
   // Random events
   private event: RandomEvent = { active: false, kind: '', x: 0, z: 0, t: 0, thug: null, victim: null, car: null, rewarded: false };
   private eventTimer = 55;
+  // Remaining stock per generated shop (sold-out state persists for the session).
+  private shopStock = new Map<string, Map<string, number>>();
 
   constructor(root: HTMLElement, uiRoot: HTMLElement) {
     this.root = root;
@@ -193,9 +223,27 @@ export class Game {
     const hdrTarget = new THREE.WebGLRenderTarget(rtW, rtH, { type: THREE.HalfFloatType, samples: p0.antialias ? 4 : 0 });
     this.composer = new EffectComposer(this.renderer, hdrTarget);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    // Ground-truth ambient occlusion on the Ultra preset (the preset's `ao` flag).
+    try {
+      const gtao = new GTAOPass(this.scene, this.camera, rtW, rtH) as any;
+      gtao.output = (GTAOPass as any).OUTPUT ? (GTAOPass as any).OUTPUT.Default : 0;
+      if (typeof gtao.updateGtaoMaterial === 'function') {
+        gtao.updateGtaoMaterial({ radius: 0.55, distanceExponent: 1.2, thickness: 1.0, scale: 1.0, samples: 12, distanceFallOff: 1.0, screenSpaceRadius: false });
+      }
+      if (typeof gtao.updatePdMaterial === 'function') {
+        gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, radiusExponent: 1, rings: 2, samples: 12, sqrtSamples: 6 });
+      }
+      gtao.enabled = p0.ao;
+      this.gtaoPass = gtao;
+      this.composer.addPass(gtao);
+    } catch {
+      this.gtaoPass = null;
+    }
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(rtW, rtH), 0.4, 0.7, 0.86);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+    this.gradePass = new ShaderPass(FilmGradeShader as any);
+    this.composer.addPass(this.gradePass);
     this.mats = getMaterials(Math.min(8, this.renderer.capabilities.getMaxAnisotropy(), p0.anisotropy));
     this.worldRoot.name = 'world';
     this.scene.add(this.worldRoot);
@@ -226,6 +274,13 @@ export class Game {
       onRadio: (text) => { if (this.ready) this.ui.feed('RADIO · ' + text, 'warn'); },
     };
     this.interiors = new InteriorManager(this.scene, this.mats, this.collision, this.peds);
+    this.street = new StreetManager(this.scene, this.mats, this.collision);
+    this.street.onToppleImpact = (prop, strength) => {
+      this.audio.impact(5 * strength);
+      this.dustBurst(prop.def.x, prop.def.z, prop.def.kind === 'mailbox' ? 'paper' : 'dust', strength);
+    };
+    this.chunks.onChunkBuilt = (chunk) => this.street.loadChunk(chunk.cx, chunk.cz);
+    this.chunks.onChunkUnloaded = (chunk) => this.street.unloadChunk(chunk.cx, chunk.cz);
     this.setupVehicleHooks();
     this.scene.add(this.cacheGroup);
 
@@ -262,6 +317,49 @@ export class Game {
     window.addEventListener('error', (e) => this.pushError(e.message));
     window.addEventListener('unhandledrejection', (e) => this.pushError(String(e.reason)));
     window.addEventListener('resize', () => this.resize());
+    // Keyboard control for the elevator floor panel while the dialog is open.
+    window.addEventListener('keydown', (e) => {
+      if (!this.elevatorDialogOpen || !this.ui?.dialogOpen) return;
+      const dialog = this.ui.dialog;
+      if (!dialog) return;
+      if (dialog.speaker !== 'Elevator') { this.elevatorDialogOpen = false; return; }
+      if (e.code === 'Escape' || e.code === 'KeyP') {
+        e.preventDefault();
+        this.closeDialogWith('close');
+        return;
+      }
+      if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
+        const btns = Array.from(document.querySelectorAll<HTMLButtonElement>('.dialog-opt:not([disabled])'));
+        if (btns.length === 0) return;
+        e.preventDefault();
+        const cur = btns.indexOf(document.activeElement as HTMLButtonElement);
+        const dir = e.code === 'ArrowDown' ? 1 : -1;
+        const next = btns[(cur + dir + btns.length) % btns.length];
+        next?.focus();
+        return;
+      }
+      if (e.code === 'Enter') {
+        const focused = document.activeElement as HTMLElement | null;
+        const target = focused && focused.classList.contains('dialog-opt')
+          ? focused as HTMLButtonElement
+          : document.querySelector<HTMLButtonElement>('.dialog-opt:not([disabled])');
+        if (target && !target.disabled) {
+          e.preventDefault();
+          target.click();
+        }
+        return;
+      }
+      let n = -1;
+      if (e.code.startsWith('Digit')) n = parseInt(e.code.slice(5), 10);
+      else if (e.code.startsWith('Numpad')) n = parseInt(e.code.slice(6), 10);
+      if (n >= 1 && n <= dialog.options.length) {
+        const opt = dialog.options[n - 1];
+        if (opt && !opt.disabled) {
+          e.preventDefault();
+          this.onDialogOption(opt.id);
+        }
+      }
+    });
     this.resize();
     this.buildTitleDom();
     this.lastT = performance.now();
@@ -356,31 +454,35 @@ export class Game {
     const vm = this.vehicles;
     const add = (spec: string, x: number, z: number, heading: number, color: string, label: string) =>
       vm.spawn(spec, x, z, heading, { color, owner: 'parked', label, noDespawn: true });
+    // Street lines for the fixed POI parking
+    const safeStreetZ = cityZLine(22) - 4.5;
+    const quayZ = cityZLine(45) + 6;
+    const precinctStreetZ = cityZLine(21) - 4.5;
     // Rhea's own car outside the apartment
-    add('muscle', -632, 1707.5, Math.PI / 2, '#c4461c', 'Caligo Ember GT');
+    add('muscle', POI.safehouseDoor.exitX + 22, safeStreetZ, Math.PI / 2, '#c4461c', 'Caligo Ember GT');
     // Harborlight Diner taxi on Docklands Boulevard
-    add('taxi', -640, 3476, Math.PI / 2, '#e7b51d', 'Caligo Cab');
+    add('taxi', POI.dinerDoor.exitX + 38, quayZ, Math.PI / 2, '#e7b51d', 'Caligo Cab');
     // Calloway Auto customer car
-    add('sports', -360, 1707.5, Math.PI / 2, '#b8bcc2', 'Vesper V12');
-    add('sedan', -330, 3476, -Math.PI / 2, '#203a52', 'Caligo L4');
+    add('sports', POI.garageService.x + 14, safeStreetZ, Math.PI / 2, '#b8bcc2', 'Vesper V12');
+    add('sedan', POI.dinerDoor.exitX - 62, quayZ, -Math.PI / 2, '#203a52', 'Caligo L4');
     // Precinct cruisers
-    add('police', -1474, 1010.5, Math.PI / 2, '#171b20', 'Caligo PD');
-    add('police', -1436, 1010.5, Math.PI / 2, '#171b20', 'Caligo PD');
-    // Emergency vehicles near St. Orra hospital (Ember Ave / 15th)
-    add('ambulance', -1363, 2255, Math.PI, '#e9e9e4', 'St. Orra Ambulance');
-    add('fire', -1392, 2240, Math.PI / 2, '#b7221d', 'Caligo Fire Engine');
+    add('police', POI.precinctDoor.x - 14, precinctStreetZ, Math.PI / 2, '#171b20', 'Caligo PD');
+    add('police', POI.precinctDoor.x + 14, precinctStreetZ, Math.PI / 2, '#171b20', 'Caligo PD');
+    // Emergency vehicles near St. Orra hospital (Larkfield)
+    add('ambulance', POI.hospital.x + 90, POI.hospital.z + 4, Math.PI / 2, '#e9e9e4', 'St. Orra Ambulance');
+    add('fire', POI.hospital.x + 58, POI.hospital.z + 4, Math.PI / 2, '#b7221d', 'Caligo Fire Engine');
     // Rustwater & Pinehaven
-    add('pickup', 1700, 1364, Math.PI / 2, '#5a2a22', 'Foundry 250');
-    add('sedan', 1840, 1356, -Math.PI / 2, '#e6e2d8', 'Caligo L4');
-    add('pickup', 900, -1397.5, Math.PI / 2, '#2d3c4e', 'Foundry 250');
-    add('suv', 790, -1502.5, -Math.PI / 2, '#304c3e', 'Northgate Trail');
+    add('pickup', RUSTWATER.xs[0] + 100, RUSTWATER.mainZ + 4, Math.PI / 2, '#5a2a22', 'Foundry 250');
+    add('sedan', RUSTWATER.xs[2], RUSTWATER.mainZ - 4, -Math.PI / 2, '#e6e2d8', 'Caligo L4');
+    add('pickup', PINEHAVEN.xs[0] + 250, PINEHAVEN.mainZ + 2.5, Math.PI / 2, '#2d3c4e', 'Foundry 250');
+    add('suv', PINEHAVEN.xs[1] + 40, PINEHAVEN.mainZ - 102.5, -Math.PI / 2, '#304c3e', 'Northgate Trail');
     // Airstrip & refinery
-    add('pickup', 3238, 800, Math.PI / 2, '#d9d5c8', 'Foundry 250');
-    add('van', 3138, 2504, Math.PI / 2, '#2a6d73', 'Vanta Courier Van');
+    add('pickup', POI.airstripPickup.x - 7, POI.airstripPickup.z, Math.PI / 2, '#d9d5c8', 'Foundry 250');
+    add('van', REFINERY.minX + 8, 2504, Math.PI / 2, '#2a6d73', 'Vanta Courier Van');
     // Boats: harbor (Caligo Bay) and Lake Sable
-    add('boat', -3172, 3500, 0, '#e8e4d8', 'Sable Skiff');
-    add('boat', -3573, 3532, 0, '#1e5c6a', 'Sable Skiff');
-    add('boat', -672, -1588, Math.PI, '#b52d25', 'Sable Skiff');
+    add('boat', -6433, 6452, 0, '#e8e4d8', 'Sable Skiff');
+    add('boat', -6833, 6484, 0, '#1e5c6a', 'Sable Skiff');
+    add('boat', -672, LAKE.z + 312, Math.PI, '#b52d25', 'Sable Skiff');
   }
 
   private buildCaches(): void {
@@ -461,12 +563,18 @@ export class Game {
     if (!this.ready) return false;
     const p = this.player;
     let x = p.x, z = p.z;
-    if (p.insideInterior) { x = POI.safehouseDoor.exitX; z = POI.safehouseDoor.exitZ + 1.4; }
+    if (p.insideInterior) {
+      const curB = this.interiors.currentBuilding();
+      if (curB) { x = curB.exitX; z = curB.exitZ; }
+      else { x = POI.safehouseDoor.exitX; z = POI.safehouseDoor.exitZ + 1.4; }
+    }
     const data: SaveData = {
-      v: 1, cash: p.cash, health: Math.max(20, Math.round(p.health)), armor: Math.round(p.armor),
+      v: 1, cash: p.cash, bank: p.bank, health: Math.max(20, Math.round(p.health)), armor: Math.round(p.armor),
       owned: Array.from(p.owned), mag: { ...p.mag }, reserve: { ...p.reserve }, medkits: p.medkits,
+      hairstyle: p.hairstyle, hat: p.hat, outfit: p.outfit,
       caches: Array.from(this.caches), completed: Array.from(this.missions.completed), flags: { ...this.missions.flags },
-      bestRace: this.missions.bestRace, x, z, heading: p.heading, timeHours: this.env.timeHours, weather: this.env.getWeatherId(), playtime: this.playtime,
+      bestRace: this.missions.bestRace, bestStadium: this.missions.bestStadium, bestMarket: this.missions.bestMarket,
+      x, z, heading: p.heading, timeHours: this.env.timeHours, weather: this.env.getWeatherId(), playtime: this.playtime,
     };
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(data));
@@ -487,16 +595,23 @@ export class Game {
   private applySave(d: SaveData): void {
     const p = this.player;
     p.cash = d.cash ?? 0;
+    p.bank = d.bank ?? 0;
     p.health = d.health ?? 100;
     p.armor = d.armor ?? 0;
     p.owned = new Set(d.owned?.length ? d.owned : ['fists', 'pistol']);
     p.mag = { pistol: 12, ...(d.mag ?? {}) };
     p.reserve = { pistol: 36, ...(d.reserve ?? {}) };
     p.medkits = d.medkits ?? 0;
+    p.hairstyle = d.hairstyle ?? 'short';
+    p.hat = d.hat ?? '';
+    p.outfit = d.outfit ?? 'original';
+    this.applyPlayerAppearance();
     this.caches = new Set(d.caches ?? []);
     this.missions.completed = new Set((d.completed ?? []).filter((id) => MISSION_BY_ID[id]));
     this.missions.flags = { ...(d.flags ?? {}) };
     this.missions.bestRace = d.bestRace ?? 0;
+    this.missions.bestStadium = d.bestStadium ?? 0;
+    this.missions.bestMarket = d.bestMarket ?? 0;
     p.x = d.x ?? SPAWN.x; p.z = d.z ?? SPAWN.z; p.heading = d.heading ?? SPAWN.heading;
     p.y = groundHeightAt(p.x, p.z, 999);
     if (p.y < WATER_LEVEL) p.y = WATER_LEVEL;
@@ -679,6 +794,8 @@ export class Game {
   debugTeleport(x: number, z: number, heading?: number): void {
     if (!this.ready) { return; }
     const p = this.player;
+    if (this.taxiRide) this.cancelTaxiRide();
+    this.clearSeated();
     if (p.insideInterior) this.exitInteriorToWorld(false, true);
     if (p.inVehicle) this.exitVehicle(true);
     p.x = clamp(x, -WORLD.half + 20, WORLD.half - 20);
@@ -762,7 +879,7 @@ export class Game {
   private loop(now: number): void {
     this.raf = requestAnimationFrame(this.loop);
     const rawDt = (now - this.lastT) / 1000;
-    const dt = clamp(rawDt, 0.0001, 0.05);
+    const dt = clamp(rawDt, 0.001, 0.05);
     this.lastT = now;
     this.fpsAccum += rawDt; this.fpsFrames++;
     if (this.fpsAccum >= 0.5) { this.fps = this.fpsFrames / this.fpsAccum; this.fpsAccum = 0; this.fpsFrames = 0; }
@@ -783,7 +900,10 @@ export class Game {
   }
 
   private drawScene(): void {
-    if (QUALITY_PRESETS[this.settings.quality].bloom) this.composer.render();
+    const preset = QUALITY_PRESETS[this.settings.quality];
+    if (this.gtaoPass) (this.gtaoPass as any).enabled = !!(preset as unknown as { ao?: boolean }).ao;
+    this.gradePass.uniforms.uTime.value = performance.now() / 1000;
+    if (preset.bloom) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
   }
 
@@ -866,6 +986,10 @@ export class Game {
     const pitchMax = p.insideInterior ? 0.75 : 1.02;
     this.camPitch = clamp(this.camPitch, pitchMin, pitchMax);
 
+    // Scripted taxi ride moves the player before the camera snaps to the new pose.
+    const ridingAtStart = !!this.taxiRide;
+    if (ridingAtStart) this.updateTaxiRide(dt);
+
     // Camera first (aim ray uses the fresh camera pose)
     this.updateCamera(dt);
 
@@ -879,16 +1003,22 @@ export class Game {
     }
 
     const inVehicleAtStart = !!p.inVehicle;
-    if (p.inVehicle) this.updateDriving(dt, this.inp);
-    else this.updateOnFoot(dt, this.inp);
+    if (!ridingAtStart) {
+      if (p.inVehicle) this.updateDriving(dt, this.inp);
+      else this.updateOnFoot(dt, this.inp);
+    }
 
     // Weapon handling (on foot only)
-    if (p.alive && !p.inVehicle) this.updateWeapons(dt, this.inp);
+    if (!ridingAtStart && p.alive && !p.inVehicle && !this.seatedProp) this.updateWeapons(dt, this.inp);
 
     // Enter the nearest vehicle with F / the touch ENTER button (not on the same frame we stepped out).
-    if (p.alive && !inVehicleAtStart && !p.inVehicle && this.inp.enterPressed) {
+    if (!ridingAtStart && p.alive && !inVehicleAtStart && !p.inVehicle && !this.seatedProp && this.inp.enterPressed) {
       const v = this.nearestEnterable();
       if (v) this.enterVehicle(v);
+    }
+    // Interact with people, doors, missions and street furniture.
+    if (!ridingAtStart && p.alive && !p.inVehicle && this.inp.interactPressed) {
+      this.handleInteract();
     }
     // Ambient pedestrian population drifts in over time while exploring the city.
     this.ambientPedT -= dt;
@@ -900,14 +1030,18 @@ export class Game {
     // Missions
     this.missions.update(dt, this.missionCtx());
 
-    // Interiors: auto exit through the door
-    if (p.insideInterior) {
-      const def = INTERIORS[p.insideInterior];
-      if (p.z > def.exit.z - 0.35) this.exitInteriorToWorld(false, false);
+    // Interiors: auto exit through the ground-floor door
+    if (p.insideInterior && this.interiors.shouldAutoExit(p.x, p.z)) {
+      this.exitInteriorToWorld(false, false);
     }
 
     // AI & traffic
-    this.peds.update(dt, time, p.x, p.z, p.alive && !p.insideInterior);
+    this.peds.update(dt, time, p.x, p.z, p.alive, p.insideInterior !== null);
+    if (p.insideInterior) {
+      this.interiors.update(dt, p.x, p.z);
+      const bark = this.interiors.takeBark();
+      if (bark) this.ui.subtitle(bark.name, bark.text, 3.4);
+    }
     this.traffic.update(dt, p.x, p.z, time, preset, p.inVehicle);
     const pose = {
       x: p.x, y: p.y, z: p.z, heading: p.heading, vx: p.vx, vz: p.vz, inVehicle: p.inVehicle,
@@ -920,11 +1054,12 @@ export class Game {
     // World systems
     this.updateCollectibles(dt, time);
     this.updateRandomEvents(dt);
+    this.street.update(dt);
     this.fx.update(dt); this.sparks.update(dt);
 
     // World streaming (paused while inside an interior)
     if (!p.insideInterior) {
-      this.chunks.update(p.x, p.z, preset, 5, 1);
+      this.chunks.update(p.x, p.z, preset, this.taxiRide ? 12 : 5, this.taxiRide ? 3 : 1);
     }
 
     // Environment & lighting
@@ -1070,6 +1205,22 @@ export class Game {
   private updateOnFoot(dt: number, inp: InputSnapshot): void {
     const p = this.player;
     if (!p.alive) { this.rhea.setMode('locomotion'); return; }
+    if (this.seatedProp) {
+      const moved = Math.hypot(inp.moveX, inp.moveY) > 0.35;
+      if (moved || inp.jumpPressed) {
+        this.standUpFromBench();
+      } else {
+        p.vx = 0; p.vz = 0; p.vy = 0; p.onGround = true; p.sprinting = false; p.aiming = false; p.swimming = false;
+        p.y = this.floorAt(p.x, p.z, p.y);
+        this.rhea.root.visible = true;
+        this.rhea.root.position.set(p.x, p.y - 0.22, p.z);
+        this.rhea.root.rotation.set(0, p.heading, 0);
+        this.rhea.setMode('sit');
+        this.rhea.setAiming(false);
+        this.rhea.update(dt, 0, {});
+        return;
+      }
+    }
     const fx = Math.sin(this.camYaw), fz = Math.cos(this.camYaw);
     const rx = -Math.cos(this.camYaw), rz = Math.sin(this.camYaw);
     let wishX = fx * inp.moveY + rx * inp.moveX;
@@ -1570,7 +1721,8 @@ export class Game {
 
   private onEnemyShoot(ped: Ped | null, dist: number, source: 'cop' | 'thug' | 'heli'): void {
     const p = this.player;
-    if (!p.alive || p.insideInterior) return;
+    if (!p.alive) return;
+    if (p.insideInterior && !(ped && ped.indoor)) return;
     if (Math.abs((ped?.x ?? p.x) - p.x) > 120) return;
     this.audio.neutralShot();
     if (ped) this.peds.alarm(ped.x, ped.z, 24, 4);
@@ -1642,6 +1794,8 @@ export class Game {
     if (!p.alive) return;
     p.alive = false;
     p.health = 0;
+    this.clearSeated();
+    if (this.taxiRide) this.cancelTaxiRide();
     if (p.inVehicle) this.exitVehicle(true);
     if (p.insideInterior) this.exitInteriorToWorld(true, true);
     if (this.missions.active) this.missions.abort(this.missionCtx(), 'You were wasted. The mission is over.');
@@ -1657,6 +1811,8 @@ export class Game {
     const p = this.player;
     if (!p.alive || this.pendingRespawn) return;
     p.alive = false;
+    this.clearSeated();
+    if (this.taxiRide) this.cancelTaxiRide();
     if (p.inVehicle) this.exitVehicle(true);
     if (this.missions.active) this.missions.abort(this.missionCtx(), 'You were busted. The mission is over.');
     this.police.clearWanted(true);
@@ -1694,6 +1850,8 @@ export class Game {
 
   private teleportPlayer(x: number, z: number, heading: number): void {
     const p = this.player;
+    if (this.taxiRide) this.cancelTaxiRide();
+    this.clearSeated();
     p.x = x; p.z = z; p.y = Math.max(groundHeightAt(x, z, 999), WATER_LEVEL - 0.1); p.heading = heading;
     this.camYaw = heading; this.camPitch = 0.24; this.lookIdle = 10;
     this.chunks.preloadSync(x, z, 1);
@@ -1704,6 +1862,355 @@ export class Game {
   // ===========================================================================
   // Interiors & interactions
   // ===========================================================================
+
+  private isSpecialInteriorId(id: string | null): id is InteriorId {
+    return !!id && Object.prototype.hasOwnProperty.call(INTERIORS, id);
+  }
+
+  debugBuildings(): Record<string, unknown>[] {
+    return allBuildings().map(buildingSummary);
+  }
+
+  private enterBuildingInterior(b: BuildingRecord): void {
+    const p = this.player;
+    if (p.inVehicle) return;
+    p.interiorReturn = { x: b.exitX, z: b.exitZ, heading: Math.atan2(b.doorNX, b.doorNZ) };
+    const res = this.interiors.enterGenerated(b);
+    const fixed = this.collision.resolveCircle(res.x, res.z, 0.42, INTERIOR_Y + 0.35, 1.6);
+    p.x = fixed.x; p.y = INTERIOR_Y; p.z = fixed.z; p.vx = 0; p.vz = 0; p.vy = 0; p.onGround = true;
+    p.heading = Math.PI; p.insideInterior = interiorHandleForBuilding(b); p.aiming = false;
+    this.camYaw = Math.PI; this.camPitch = 0.2; this.camDist = 3.3; this.lookIdle = 10;
+    this.audio.uiClick();
+    this.ui.updateFloor(this.interiors.currentFloorLabel());
+    this.ui.toast(this.interiors.currentTitle(), 'info', 1.8);
+    if (res.bark) this.ui.subtitle(res.bark.name, res.bark.text, 3.6);
+  }
+
+  // --- Stairs, elevator and upper floors -------------------------------------
+
+  private moveInteriorFloor(target: number, via: 'stairs' | 'elevator' | 'roofdoor'): boolean {
+    const res = this.interiors.changeFloor(target, via);
+    if (!res) return false;
+    const p = this.player;
+    const fixed = this.collision.resolveCircle(res.x, res.z, 0.38, INTERIOR_Y + 0.32, 1.62);
+    p.x = fixed.x; p.z = fixed.z;
+    const fp = this.interiors.currentFloorPlan();
+    if (fp) {
+      p.x = clamp(p.x, fp.minX + 0.6, fp.maxX - 0.6);
+      p.z = clamp(p.z, fp.minZ + 0.6, fp.maxZ - 0.6);
+    }
+    p.y = INTERIOR_Y; p.vx = 0; p.vz = 0; p.vy = 0; p.onGround = true;
+    p.heading = res.heading; p.aiming = false;
+    this.camYaw = res.heading; this.camPitch = 0.2; this.camDist = 3.3; this.lookIdle = 10;
+    this.lastPromptKey = null;
+    this.audio.uiClick();
+    const label = this.interiors.currentFloorLabel() ?? '';
+    this.ui.updateFloor(this.interiors.currentFloorLabel());
+    this.ui.toast(`${label} · ${this.interiors.currentFloorPurposeName()}`, 'info', 1.6);
+    const floorBark = this.interiors.takeBark();
+    if (floorBark) this.ui.subtitle(floorBark.name, floorBark.text, 3.6);
+    return true;
+  }
+
+  private useInteriorStairs(dir: 'up' | 'down'): boolean {
+    const floor = this.interiors.currentFloorIndex();
+    return this.moveInteriorFloor(dir === 'up' ? floor + 1 : floor - 1, 'stairs');
+  }
+
+  private useInteriorRoofDoor(): boolean {
+    const floor = this.interiors.currentFloorIndex();
+    const stories = this.interiors.currentFloorCount();
+    const target = floor >= stories ? Math.max(0, stories - 1) : stories;
+    return this.moveInteriorFloor(target, 'roofdoor');
+  }
+
+  private openElevatorPanel(): void {
+    const options = this.interiors.floorOptions();
+    if (options.length === 0) return;
+    const here = this.interiors.currentFloorIndex();
+    const opts: DialogOption[] = options.map((o) => ({
+      id: `floor:${o.floor}`,
+      label: `${o.floor + 1}. ${o.label}${o.floor === here ? ' (you are here)' : ''} · ${o.purpose}`,
+      note: o.floor < 9 ? `Press ${o.floor + 1}` : undefined,
+      disabled: o.floor === here,
+      primary: o.floor === 0,
+    }));
+    opts.push({ id: 'close', label: 'Stay on this floor' });
+    this.elevatorDialogOpen = true;
+    const actions: Record<string, () => void> = {};
+    for (const o of options) {
+      actions[`floor:${o.floor}`] = () => {
+        this.elevatorDialogOpen = false;
+        if (this.ui.dialogOpen) this.ui.closeDialog();
+        if (o.floor === this.interiors.currentFloorIndex()) return;
+        if (!this.moveInteriorFloor(o.floor, 'elevator')) this.ui.toast('Elevator unavailable', 'warn', 1.4);
+      };
+    }
+    this.dialogActions = actions;
+    this.ui.showDialog({
+      speaker: 'Elevator',
+      title: this.interiors.currentTitle(),
+      text: `Select a floor. ${options.length} floors served.`,
+      options: opts,
+      accent: '#4bd6c8',
+    });
+  }
+
+  // --- Ground-floor shops and services ---------------------------------------
+
+  private enterShop(shop: ShopSite): void {
+    const p = this.player;
+    if (p.inVehicle) return;
+    p.interiorReturn = { x: shop.exitX, z: shop.exitZ, heading: Math.atan2(shop.doorNX, shop.doorNZ) };
+    const res = this.interiors.enterShop(shop);
+    const fixed = this.collision.resolveCircle(res.x, res.z, 0.42, INTERIOR_Y + 0.35, 1.6);
+    p.x = fixed.x; p.y = INTERIOR_Y; p.z = fixed.z; p.vx = 0; p.vy = 0; p.vz = 0; p.onGround = true;
+    p.heading = Math.PI; p.insideInterior = `shop:${shop.id}`; p.aiming = false;
+    this.camYaw = Math.PI; this.camPitch = 0.2; this.camDist = 3.3; this.lookIdle = 10;
+    this.audio.uiClick();
+    this.ui.toast(shop.name, 'info', 1.8);
+  }
+
+  private nearbyShops(x: number, z: number, radius: number, limit = 5): ShopSite[] {
+    const r2 = radius * radius;
+    const found: Array<{ s: ShopSite; d: number }> = [];
+    for (const chunk of this.chunks.chunks.values()) {
+      for (const s of chunk.shops) {
+        const dx = s.doorX - x, dz = s.doorZ - z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 <= r2) found.push({ s, d: d2 });
+      }
+    }
+    found.sort((a, b) => a.d - b.d);
+    return found.slice(0, limit).map((o) => o.s);
+  }
+
+  private shopAtDoor(x: number, z: number, radius: number): ShopSite | null {
+    const r2 = radius * radius;
+    let best: ShopSite | null = null;
+    let bd = r2;
+    for (const chunk of this.chunks.chunks.values()) {
+      for (const s of chunk.shops) {
+        const dx = s.doorX - x, dz = s.doorZ - z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 <= bd) { bd = d2; best = s; }
+      }
+    }
+    return best;
+  }
+
+  private findShopById(id: string): ShopSite | null {
+    for (const chunk of this.chunks.chunks.values()) {
+      for (const s of chunk.shops) if (s.id === id) return s;
+    }
+    return null;
+  }
+
+  private shopForBuilding(b: BuildingRecord): ShopSite | null {
+    for (const chunk of this.chunks.chunks.values()) {
+      for (const s of chunk.shops) {
+        if (Math.abs(s.buildingX - b.x) < 0.25 && Math.abs(s.buildingZ - b.z) < 0.25
+          && Math.abs(s.buildingW - b.w) < 0.25 && Math.abs(s.buildingD - b.d) < 0.25) return s;
+      }
+    }
+    return null;
+  }
+
+  private getShopStock(shop: ShopSite): Map<string, number> {
+    let st = this.shopStock.get(shop.id);
+    if (!st) {
+      st = new Map();
+      for (const item of shopItems(shop.type)) {
+        if (item.stock >= 0) st.set(item.id, item.stock);
+      }
+      this.shopStock.set(shop.id, st);
+    }
+    return st;
+  }
+
+  private applyPlayerAppearance(): void {
+    const p = this.player;
+    this.rhea.setHairstyle(p.hairstyle || 'short');
+    this.rhea.setHat(p.hat || null);
+    const outfit = OUTFIT_COLORS[p.outfit] ?? OUTFIT_COLORS.original;
+    this.rhea.setOutfitColors(outfit.jacket, outfit.accent, outfit.pants);
+  }
+
+  private ammoFull(): boolean {
+    const p = this.player;
+    if ((p.reserve.pistol ?? 0) < (WEAPON_BY_ID.pistol.ammoMax ?? 144)) return false;
+    if (p.owned.has('smg') && (p.reserve.smg ?? 0) < (WEAPON_BY_ID.smg.ammoMax ?? 270)) return false;
+    if (p.owned.has('shotgun') && (p.reserve.shotgun ?? 0) < (WEAPON_BY_ID.shotgun.ammoMax ?? 54)) return false;
+    return true;
+  }
+
+  private nearestRepairableVehicle(x: number, z: number, radius: number): VehicleEntity | null {
+    return this.vehicles.nearest(x, z, radius, (v) => !v.isBoat && (v.dead || v.health < v.maxHealth - 0.5));
+  }
+
+  private talkToShop(shop: ShopSite): void {
+    const keeper = this.interiors.npc('keeper');
+    const stock = this.getShopStock(shop);
+    const opts: DialogOption[] = [];
+    const actions: Record<string, () => void> = {};
+    for (const item of shopItems(shop.type)) {
+      const state = this.shopItemState(shop, item, stock);
+      opts.push({ id: `shop:${item.id}`, label: item.label, note: state.note, disabled: state.disabled });
+      actions[`shop:${item.id}`] = () => this.buyShopItem(shop, item);
+    }
+    opts.push({ id: 'close', label: 'Leave' });
+    this.dialogActions = actions;
+    this.ui.showDialog({
+      speaker: keeper?.name ?? shop.keeperName,
+      title: shop.name,
+      text: SHOP_GREETINGS[shop.type],
+      options: opts,
+      accent: shop.accent,
+    });
+  }
+
+  private shopItemState(shop: ShopSite, item: ShopItemDef, stock: Map<string, number>): { note: string; disabled: boolean } {
+    const p = this.player;
+    if (item.stock >= 0 && (stock.get(item.id) ?? 0) <= 0) return { note: 'Sold out', disabled: true };
+    const eff = item.effect;
+    switch (eff.kind) {
+      case 'health':
+        if (p.health >= p.maxHealth - 0.5) return { note: 'Health is full', disabled: true };
+        break;
+      case 'drink':
+        if (p.health >= p.maxHealth - 0.5 && p.stamina >= 0.995) return { note: 'Health & stamina full', disabled: true };
+        break;
+      case 'medkit':
+        if (p.medkits >= 9) return { note: 'Medkits full', disabled: true };
+        break;
+      case 'armor':
+        if (p.armor >= 100) return { note: 'Armor full', disabled: true };
+        break;
+      case 'weapon':
+        if (p.owned.has(eff.weaponId)) return { note: 'Owned', disabled: true };
+        break;
+      case 'ammo':
+        if (this.ammoFull()) return { note: 'Ammo full', disabled: true };
+        break;
+      case 'hairstyle':
+        if (p.hairstyle === eff.style) return { note: 'Current style', disabled: true };
+        break;
+      case 'hat':
+        if (p.hat === eff.hat) return { note: eff.hat ? 'Wearing' : 'No hat on', disabled: true };
+        break;
+      case 'outfit':
+        if (p.outfit === eff.outfit) return { note: 'Wearing', disabled: true };
+        break;
+      case 'repair':
+        if (!this.nearestRepairableVehicle(shop.exitX, shop.exitZ, 45)) return { note: 'No damaged vehicle nearby', disabled: true };
+        break;
+    }
+    if (p.cash < item.price) return { note: `Need $${item.price}`, disabled: true };
+    return { note: item.price > 0 ? `$${item.price} · ${item.note}` : item.note, disabled: false };
+  }
+
+  private buyShopItem(shop: ShopSite, item: ShopItemDef): void {
+    const p = this.player;
+    const stock = this.getShopStock(shop);
+    const remaining = item.stock >= 0 ? (stock.get(item.id) ?? 0) : Infinity;
+    if (remaining <= 0) { this.ui.toast(`${item.label} is sold out`, 'warn'); this.ui.closeDialog(); return; }
+    if (p.cash < item.price) { this.ui.toast(`Need $${item.price}`, 'warn'); this.ui.closeDialog(); return; }
+    const eff = item.effect;
+    switch (eff.kind) {
+      case 'health': {
+        if (p.health >= p.maxHealth - 0.5) { this.ui.toast('Health is already full', 'info'); this.ui.closeDialog(); return; }
+        const before = p.health;
+        this.addCash(-item.price);
+        p.health = Math.min(p.maxHealth, p.health + eff.amount);
+        this.audio.heal();
+        this.ui.toast(`${item.label} · +${Math.round(p.health - before)} health`, 'success');
+        break;
+      }
+      case 'drink': {
+        if (p.health >= p.maxHealth - 0.5 && p.stamina >= 0.995) { this.ui.toast('Already refreshed', 'info'); this.ui.closeDialog(); return; }
+        this.addCash(-item.price);
+        p.health = Math.min(p.maxHealth, p.health + eff.health);
+        p.stamina = 1;
+        this.audio.heal();
+        this.ui.toast(`${item.label} · refreshed`, 'success');
+        break;
+      }
+      case 'medkit': {
+        if (p.medkits >= 9) { this.ui.toast('Medkits full', 'info'); this.ui.closeDialog(); return; }
+        this.addCash(-item.price);
+        p.medkits = Math.min(9, p.medkits + 1);
+        this.audio.pickup();
+        this.ui.toast(`Medkit bought (${p.medkits})`, 'success');
+        break;
+      }
+      case 'armor': {
+        if (p.armor >= 100) { this.ui.toast('Armor is already full', 'info'); this.ui.closeDialog(); return; }
+        this.addCash(-item.price);
+        p.armor = Math.min(100, p.armor + eff.amount);
+        this.audio.pickup();
+        this.ui.toast(`Body armor equipped (${Math.round(p.armor)})`, 'success');
+        break;
+      }
+      case 'weapon': {
+        const w = WEAPON_BY_ID[eff.weaponId];
+        if (!w || p.owned.has(eff.weaponId)) { this.ui.closeDialog(); return; }
+        this.addCash(-item.price);
+        p.owned.add(eff.weaponId);
+        p.mag[eff.weaponId] = w.mag ?? 10;
+        p.reserve[eff.weaponId] = Math.round((w.ammoMax ?? 60) / 2);
+        p.weaponIndex = WEAPONS.findIndex((x) => x.id === eff.weaponId);
+        this.normalizeWeapon();
+        this.audio.cash();
+        this.ui.toast(`Bought ${w.name}`, 'success');
+        break;
+      }
+      case 'ammo': {
+        if (this.ammoFull()) { this.ui.toast('Ammo is already full', 'info'); this.ui.closeDialog(); return; }
+        this.addCash(-item.price);
+        p.reserve.pistol = Math.min(WEAPON_BY_ID.pistol.ammoMax ?? 144, (p.reserve.pistol ?? 0) + 48);
+        if (p.owned.has('smg')) p.reserve.smg = Math.min(WEAPON_BY_ID.smg.ammoMax ?? 270, (p.reserve.smg ?? 0) + 90);
+        if (p.owned.has('shotgun')) p.reserve.shotgun = Math.min(WEAPON_BY_ID.shotgun.ammoMax ?? 54, (p.reserve.shotgun ?? 0) + 18);
+        this.audio.cash();
+        this.ui.toast('Ammo restocked', 'success');
+        break;
+      }
+      case 'hairstyle': {
+        this.addCash(-item.price);
+        p.hairstyle = eff.style;
+        this.rhea.setHairstyle(eff.style);
+        this.audio.uiClick();
+        this.ui.toast(`${item.label} styled`, 'success');
+        break;
+      }
+      case 'hat': {
+        this.addCash(-item.price);
+        p.hat = eff.hat;
+        this.rhea.setHat(eff.hat || null);
+        this.audio.uiClick();
+        this.ui.toast(eff.hat ? `${item.label} on` : 'Hat removed', 'success');
+        break;
+      }
+      case 'outfit': {
+        this.addCash(-item.price);
+        p.outfit = eff.outfit;
+        this.rhea.setOutfitColors(eff.jacket, eff.accent, eff.pants);
+        this.audio.uiClick();
+        this.ui.toast(`Outfit: ${item.label}`, 'success');
+        break;
+      }
+      case 'repair': {
+        const target = this.nearestRepairableVehicle(shop.exitX, shop.exitZ, 45);
+        if (!target) { this.ui.toast('No damaged vehicle nearby', 'warn'); this.ui.closeDialog(); return; }
+        this.addCash(-item.price);
+        target.repair();
+        this.audio.cash();
+        this.ui.toast(`Repaired ${target.spec.name}`, 'success');
+        break;
+      }
+    }
+    if (item.stock >= 0 && Number.isFinite(remaining)) stock.set(item.id, Math.max(0, remaining - 1));
+    this.ui.closeDialog();
+  }
 
   private enterInterior(site: SpecialSite): void {
     const p = this.player;
@@ -1732,6 +2239,7 @@ export class Game {
     }
     p.vx = p.vz = p.vy = 0; p.onGround = true;
     this.chunks.preloadSync(p.x, p.z, 1);
+    this.ui.updateFloor(this.interiors.currentFloorLabel());
     if (!silent) this.audio.uiClick();
     void force;
   }
@@ -1740,22 +2248,66 @@ export class Game {
   private findInteraction(): { key: string; prompt: string; label: string } | null {
     const p = this.player;
     if (!p.alive || p.inVehicle) return null;
+    if (this.seatedProp) {
+      return { key: 'street:bench:stand', prompt: 'Stand up from the bench', label: 'STAND' };
+    }
     if (p.insideInterior) {
-      const id = p.insideInterior;
+      const curId = p.insideInterior;
+      if (this.interiors.currentShop) {
+        const keeper = this.interiors.npc('keeper');
+        if (keeper && Math.hypot(keeper.x - p.x, keeper.z - p.z) < 2.9) {
+          return { key: 'npc:keeper', prompt: `Talk to ${keeper.name}`, label: 'TALK' };
+        }
+        if (p.z > this.interiors.currentExitZ() - 2.2) return { key: 'exit', prompt: 'Leave', label: 'EXIT' };
+        return null;
+      }
+      const floorPlan = this.interiors.currentFloorPlan();
+      if (floorPlan) {
+        const plan = this.interiors.currentPlan();
+        let best: { key: string; prompt: string; label: string; d: number } | null = null;
+        const consider = (c: { key: string; prompt: string; label: string; d: number }): void => {
+          if (!best || c.d < best.d) best = c;
+        };
+        const npc = this.interiors.talkableNpcNear(p.x, p.z, 2.7);
+        if (npc) consider({ key: `npc:${npc.key}`, prompt: `Talk to ${npc.name}`, label: 'TALK', d: Math.max(0.01, npc.dist - 0.25) });
+        if (plan) {
+          const obj = this.interiors.findInteractable(p.x, p.z);
+          if (obj) consider({ key: obj.key, prompt: obj.prompt, label: obj.label, d: obj.dist + 0.04 });
+        }
+        const access = this.interiors.interactionAt(p.x, p.z);
+        if (access) consider({ key: access.key, prompt: access.prompt, label: access.label, d: access.dist });
+        if (best) return { key: best.key, prompt: best.prompt, label: best.label };
+        return null;
+      }
+      if (!this.isSpecialInteriorId(curId)) {
+        if (p.z > this.interiors.currentExitZ() - 2.2) return { key: 'exit', prompt: 'Leave', label: 'EXIT' };
+        return null;
+      }
+      const id: InteriorId = curId;
       const origin = INTERIORS[id].originX;
-      // NPCs first
+      // NPCs first (with a small priority bonus so talking feels responsive)
       const npcs: Record<string, string> = { safehouse: '', armory: 'clerk', dinerHarbor: 'jonah', dinerRustwater: 'sol', garage: 'bex', precinct: 'hale' };
       const keys = id === 'precinct' ? ['hale', 'sergeant'] : npcs[id] ? [npcs[id]] : [];
+      const specialCands: Array<{ key: string; prompt: string; label: string; d: number }> = [];
       for (const k of keys) {
         const ped = this.interiors.npc(k);
         if (ped && Math.hypot(ped.x - p.x, ped.z - p.z) < 2.9) {
-          return { key: `npc:${k}`, prompt: `Talk to ${ped.name}`, label: 'TALK' };
+          specialCands.push({ key: `npc:${k}`, prompt: `Talk to ${ped.name}`, label: 'TALK', d: Math.max(0.05, Math.hypot(ped.x - p.x, ped.z - p.z) - 0.15) });
         }
       }
       if (id === 'safehouse' && Math.hypot(p.x - (origin - 6.4), p.z - -3.0) < 2.9) {
         return { key: 'bed', prompt: 'Sleep until morning & save', label: 'SAVE' };
       }
-      if (p.z > INTERIORS[id].exit.z - 2.2) return { key: 'exit', prompt: 'Leave', label: 'EXIT' };
+      const npcCand = specialCands.find((c) => c.key.startsWith('npc:'));
+      const sobj = this.interiors.findInteractable(p.x, p.z);
+      if (sobj && !(npcCand && sobj.key.includes(':light') && sobj.dist > 1.1)) {
+        specialCands.push({ key: sobj.key, prompt: sobj.prompt, label: sobj.label, d: sobj.dist });
+      }
+      if (p.z > INTERIORS[id].exit.z - 2.2) {
+        specialCands.push({ key: 'exit', prompt: 'Leave', label: 'EXIT', d: Math.max(0.05, INTERIORS[id].exit.z - p.z) });
+      }
+      specialCands.sort((a, b) => a.d - b.d);
+      if (specialCands.length > 0) return specialCands[0];
       return null;
     }
     // Outside
@@ -1772,6 +2324,28 @@ export class Game {
         return { key: `door:${s.id}`, prompt: `Enter ${s.name}`, label: 'ENTER' };
       }
     }
+    const prop = this.street.nearestProp(p.x, p.z, p.y);
+    let propHit: { key: string; prompt: string; label: string } | null = null;
+    let propDist = Infinity;
+    if (prop) {
+      const pr = streetPropPrompt(prop);
+      const stateKey = `${prop.def.id}|${prop.state}|${prop.toppled ? 1 : 0}|${prop.occupied ? 1 : 0}|${prop.state === 'cooldown' ? Math.ceil(prop.timer) : 0}`;
+      propHit = { key: `street:${stateKey}`, prompt: pr.prompt, label: pr.label };
+      propDist = Math.hypot(prop.def.x - p.x, prop.def.z - p.z);
+    }
+    const shopDoor = this.shopAtDoor(p.x, p.z, 3.4);
+    if (shopDoor) {
+      const doorDist = Math.hypot(shopDoor.doorX - p.x, shopDoor.doorZ - p.z);
+      if (propHit && propDist < doorDist) return propHit;
+      return { key: `shop:${shopDoor.id}`, prompt: `Enter ${shopDoor.name}`, label: 'ENTER' };
+    }
+    const bld = nearestBuildingDoor(p.x, p.z, 3.0);
+    if (bld && !(bld.specialId && bld.interiorId)) {
+      const doorDist = Math.hypot(bld.doorX - p.x, bld.doorZ - p.z);
+      if (propHit && propDist < doorDist) return propHit;
+      return { key: `gdoor:${bld.key}`, prompt: `Enter ${bld.name}`, label: 'ENTER' };
+    }
+    if (propHit) return propHit;
     const veh = this.nearestEnterable();
     if (veh) {
       return { key: 'vehicle', prompt: `Enter ${veh.spec.name}`, label: 'ENTER' };
@@ -1791,14 +2365,55 @@ export class Game {
     const it = this.findInteraction();
     if (!it) return false;
     const p = this.player;
+    if (it.key === 'street:bench:stand') {
+      this.standUpFromBench();
+      return true;
+    }
+    if (it.key.startsWith('street:')) {
+      const id = it.key.slice(7).split('|')[0];
+      const prop = this.street.getProp(id);
+      if (!prop) return false;
+      if (prop.def.kind === 'bench' && prop.occupied) {
+        this.standUpFromBench();
+        return true;
+      }
+      if (prop.state === 'cooldown') {
+        this.ui.toast(`${STREET_KIND_LABELS[prop.def.kind]} · ${Math.max(1, Math.ceil(prop.timer))}s`, 'info', 1.6);
+        return true;
+      }
+      this.openStreetDialog(prop);
+      return true;
+    }
     if (it.key === 'vehicle') {
       const v = this.nearestEnterable();
       if (v) { this.enterVehicle(v); return true; }
       return false;
     }
     if (it.key === 'exit') { this.exitInteriorToWorld(false, false); return true; }
+    if (it.key === 'stairs:up') { this.useInteriorStairs('up'); return true; }
+    if (it.key === 'stairs:down') { this.useInteriorStairs('down'); return true; }
+    if (it.key === 'elevator') { this.openElevatorPanel(); return true; }
+    if (it.key === 'roofdoor') { this.useInteriorRoofDoor(); return true; }
     if (it.key === 'bed') { this.showBedDialog(); return true; }
+    if (it.key.startsWith('life:')) {
+      const objId = it.key.split(':')[1];
+      return this.useLifeObject(objId);
+    }
     if (it.key.startsWith('npc:')) { this.talkTo(it.key.slice(4)); return true; }
+    if (it.key.startsWith('shop:')) {
+      const shop = this.findShopById(it.key.slice(5));
+      if (shop) { this.enterShop(shop); return true; }
+    }
+    if (it.key.startsWith('gdoor:')) {
+      const b = buildingByKey(it.key.slice(6));
+      if (b) {
+        const shop = this.shopForBuilding(b);
+        if (shop) { this.enterShop(shop); return true; }
+        this.enterBuildingInterior(b);
+        return true;
+      }
+      return false;
+    }
     if (it.key.startsWith('door:')) {
       const site = DOOR_SITES.find((s) => s.id === it.key.slice(5));
       if (site) { this.enterInterior(site); return true; }
@@ -1823,11 +2438,637 @@ export class Game {
     return false;
   }
 
-  private showBedDialog(): void {
+  // ===========================================================================
+  // Street furniture & activities
+  // ===========================================================================
+
+  private clearSeated(): void {
+    const prop = this.seatedProp;
+    if (!prop) return;
+    this.seatedProp = null;
+    this.street.setOccupied(prop, false);
+    this.rhea.setMode('locomotion');
+  }
+
+  private dustBurst(x: number, z: number, kind: 'dust' | 'paper' | 'trash', strength = 1): void {
+    if (kind === 'paper') {
+      this.fx.emit({
+        x, y: 1.0, z, count: Math.round(8 * strength) + 2, speed: 2.0, life: 0.9,
+        size0: 0.28, size1: 0.08, vy: 1.6, color0: '#f2ead8', color1: '#bdb5a4',
+        alpha0: 0.8, alpha1: 0, gravity: 2.0, drag: 1.2, spread: 0.6,
+      });
+    } else {
+      this.fx.emit({
+        x, y: 0.9, z, count: Math.round(10 * strength) + 3, speed: 2.2, life: 0.9,
+        size0: 0.5, size1: 1.4, vy: 1.2, color0: kind === 'trash' ? '#7a8470' : '#b0a898', color1: '#5b574e',
+        alpha0: 0.5, alpha1: 0, gravity: 0.6, drag: 1.0, spread: 0.8,
+      });
+    }
+  }
+
+  private openStreetDialog(prop: StreetProp): void {
+    const p = this.player;
+    const kind = prop.def.kind;
+    if (kind === 'vending') {
+      const options: DialogOption[] = [
+        { id: 'street:vend:snack', label: 'Snack', note: p.cash < 6 ? 'Need $6' : '$6 · +18 health', disabled: p.cash < 6, primary: p.cash >= 6 },
+        { id: 'street:vend:drink', label: 'Cold drink', note: p.cash < 5 ? 'Need $5' : '$5 · Restores stamina', disabled: p.cash < 5 },
+        { id: 'close', label: 'Leave' },
+      ];
+      this.dialogActions = {
+        'street:vend:snack': () => {
+          if (prop.state === 'ready' && p.cash >= 6) {
+            this.addCash(-6);
+            p.health = Math.min(p.maxHealth, p.health + 18);
+            this.audio.vend();
+            this.ui.toast('Snack · +18 health', 'success', 1.8);
+            this.street.startCooldown(prop, STREET_COOLDOWN.vending);
+          }
+          this.ui.closeDialog();
+        },
+        'street:vend:drink': () => {
+          if (prop.state === 'ready' && p.cash >= 5) {
+            this.addCash(-5);
+            p.stamina = 1;
+            p.health = Math.min(p.maxHealth, p.health + 6);
+            this.audio.vend();
+            this.ui.toast('Cold drink · stamina restored', 'success', 1.8);
+            this.street.startCooldown(prop, STREET_COOLDOWN.vending);
+          }
+          this.ui.closeDialog();
+        },
+      };
+      this.ui.showDialog({ speaker: 'Vending Machine', text: 'Caligo Refresh Co. · Cold drinks, salty snacks, exact change.', options });
+      return;
+    }
+    if (kind === 'foodcart') {
+      const options: DialogOption[] = [
+        { id: 'street:food:hotdog', label: 'Hot dog', note: p.cash < 8 ? 'Need $8' : '$8 · +30 health', disabled: p.cash < 8, primary: p.cash >= 8 },
+        { id: 'street:food:taco', label: 'Street tacos', note: p.cash < 10 ? 'Need $10' : '$10 · +45 health', disabled: p.cash < 10 },
+        { id: 'street:food:soda', label: 'Soda', note: p.cash < 5 ? 'Need $5' : '$5 · Restores stamina', disabled: p.cash < 5 },
+        { id: 'close', label: 'Leave' },
+      ];
+      this.dialogActions = {
+        'street:food:hotdog': () => {
+          if (prop.state === 'ready' && p.cash >= 8) {
+            this.addCash(-8);
+            p.health = Math.min(p.maxHealth, p.health + 30);
+            this.audio.vend();
+            this.ui.toast('Hot dog · +30 health', 'success', 1.8);
+            this.street.startCooldown(prop, STREET_COOLDOWN.foodcart);
+          }
+          this.ui.closeDialog();
+        },
+        'street:food:taco': () => {
+          if (prop.state === 'ready' && p.cash >= 10) {
+            this.addCash(-10);
+            p.health = Math.min(p.maxHealth, p.health + 45);
+            this.audio.vend();
+            this.ui.toast('Street tacos · +45 health', 'success', 1.8);
+            this.street.startCooldown(prop, STREET_COOLDOWN.foodcart);
+          }
+          this.ui.closeDialog();
+        },
+        'street:food:soda': () => {
+          if (prop.state === 'ready' && p.cash >= 5) {
+            this.addCash(-5);
+            p.stamina = 1;
+            p.health = Math.min(p.maxHealth, p.health + 8);
+            this.audio.vend();
+            this.ui.toast('Soda · stamina restored', 'success', 1.8);
+            this.street.startCooldown(prop, STREET_COOLDOWN.foodcart);
+          }
+          this.ui.closeDialog();
+        },
+      };
+      this.ui.showDialog({ speaker: 'Food Cart', text: 'Street food, hot off the grill. Cash only.', options });
+      return;
+    }
+    if (kind === 'bench') {
+      const options: DialogOption[] = [
+        { id: 'street:bench:30', label: 'Sit for 30 minutes', note: 'Pass time · restore stamina' },
+        { id: 'street:bench:60', label: 'Sit for 1 hour', note: 'Pass time · restore stamina', primary: true },
+        { id: 'street:bench:180', label: 'Sit for 3 hours', note: 'Pass time · restore stamina' },
+        { id: 'close', label: 'Not now' },
+      ];
+      this.dialogActions = {
+        'street:bench:30': () => this.seatOnBench(prop, 30),
+        'street:bench:60': () => this.seatOnBench(prop, 60),
+        'street:bench:180': () => this.seatOnBench(prop, 180),
+      };
+      this.ui.showDialog({ speaker: 'Bench', text: 'A quiet spot to watch Port Caligo go by. Sit for a while and let the city move on.', options });
+      return;
+    }
+    if (kind === 'payphone') {
+      const dests = taxiDestinations();
+      const options: DialogOption[] = dests.map((d) => ({
+        id: `street:call:${d.id}`, label: `Taxi to ${d.label}`,
+        note: p.cash >= TAXI_FARE ? `$${TAXI_FARE}` : 'Cab on account',
+      }));
+      options.push({ id: 'close', label: 'Hang up' });
+      const actions: Record<string, () => void> = {};
+      for (const d of dests) actions[`street:call:${d.id}`] = () => this.callTaxi(prop, d);
+      this.dialogActions = actions;
+      this.ui.showDialog({
+        speaker: 'Payphone',
+        text: `Caligo Cab dispatch · $${TAXI_FARE} flat fare. Choose a district and a cab will pick you up.`,
+        options,
+      });
+      return;
+    }
+    if (kind === 'atm') {
+      const options: DialogOption[] = [
+        { id: 'street:atm:deposit:50', label: 'Deposit $50', note: p.cash < 50 ? 'Not enough cash' : `Wallet $${p.cash}`, disabled: p.cash < 50 },
+        { id: 'street:atm:deposit:100', label: 'Deposit $100', note: p.cash < 100 ? 'Not enough cash' : `Wallet $${p.cash}`, disabled: p.cash < 100 },
+        { id: 'street:atm:withdraw:50', label: 'Withdraw $50', note: p.bank < 50 ? 'Insufficient bank balance' : `Bank $${p.bank}`, disabled: p.bank < 50 },
+        { id: 'street:atm:withdraw:100', label: 'Withdraw $100', note: p.bank < 100 ? 'Insufficient bank balance' : `Bank $${p.bank}`, disabled: p.bank < 100 },
+        { id: 'close', label: 'Done' },
+      ];
+      const deposit = (amt: number) => {
+        if (prop.state === 'ready' && p.cash >= amt) {
+          this.addCash(-amt);
+          p.bank += amt;
+          this.audio.beep();
+          this.audio.cash();
+          this.ui.toast(`Deposited $${amt} · Bank $${p.bank}`, 'success', 2.0);
+          this.street.startCooldown(prop, STREET_COOLDOWN.atm);
+        }
+        this.ui.closeDialog();
+      };
+      const withdraw = (amt: number) => {
+        if (prop.state === 'ready' && p.bank >= amt) {
+          p.bank -= amt;
+          this.addCash(amt);
+          this.audio.beep();
+          this.audio.cash();
+          this.ui.toast(`Withdrew $${amt} · Cash $${p.cash}`, 'success', 2.0);
+          this.street.startCooldown(prop, STREET_COOLDOWN.atm);
+        }
+        this.ui.closeDialog();
+      };
+      this.dialogActions = {
+        'street:atm:deposit:50': () => deposit(50),
+        'street:atm:deposit:100': () => deposit(100),
+        'street:atm:withdraw:50': () => withdraw(50),
+        'street:atm:withdraw:100': () => withdraw(100),
+      };
+      this.ui.showDialog({
+        speaker: 'ATM',
+        text: `Caligo Savings · Wallet $${p.cash} · Bank balance $${p.bank}.`,
+        options,
+      });
+      return;
+    }
+    if (kind === 'meter') {
+      const options: DialogOption[] = [
+        { id: 'street:meter:inspect', label: 'Inspect meter', note: 'Check remaining time', primary: true },
+        { id: 'street:meter:smash', label: 'Smash meter', note: 'Break it open for coins' },
+        { id: 'close', label: 'Leave' },
+      ];
+      this.dialogActions = {
+        'street:meter:inspect': () => {
+          if (prop.state === 'ready') {
+            this.street.flash(prop, 1.6);
+            this.audio.beep();
+            const mins = prop.seed < 0.35 ? 0 : 5 + Math.floor(prop.seed * 50);
+            this.ui.toast(mins > 0 ? `Parking meter · ${mins} min remaining` : 'Parking meter · expired', 'info', 2.2);
+          }
+          this.ui.closeDialog();
+        },
+        'street:meter:smash': () => {
+          if (prop.state === 'ready') {
+            const coins = 3 + Math.floor(prop.seed * 9);
+            this.addCash(coins);
+            this.street.smash(prop, STREET_COOLDOWN.meter);
+            this.audio.clang();
+            this.dustBurst(prop.def.x, prop.def.z, 'dust', 0.7);
+            this.sparks.emit({ x: prop.def.x, y: 1.2, z: prop.def.z, count: 6, speed: 3.0, life: 0.35, size0: 0.18, size1: 0.04, color0: '#ffe0a0', color1: '#ff8a2a', gravity: -8 });
+            this.ui.toast(`Meter smashed · +$${coins} in coins`, 'success', 2.2);
+          }
+          this.ui.closeDialog();
+        },
+      };
+      this.ui.showDialog({
+        speaker: 'Parking Meter',
+        text: 'Caligo Parking Authority · 25¢ per 10 minutes. It looks fragile.',
+        options,
+      });
+      return;
+    }
+    if (kind === 'mailbox') {
+      const options: DialogOption[] = [
+        { id: 'street:mailbox:inspect', label: 'Inspect mailbox', note: 'Check collection times', primary: true },
+        { id: 'street:mailbox:smash', label: 'Smash mailbox', note: 'Pry it open' },
+        { id: 'close', label: 'Leave' },
+      ];
+      this.dialogActions = {
+        'street:mailbox:inspect': () => {
+          if (prop.state === 'ready') {
+            this.street.flash(prop, 1.6);
+            this.audio.beep();
+            this.ui.toast('Mailbox · next collection 17:00', 'info', 2.2);
+          }
+          this.ui.closeDialog();
+        },
+        'street:mailbox:smash': () => {
+          if (prop.state === 'ready') {
+            const loot = 5 + Math.floor(prop.seed * 21);
+            this.addCash(loot);
+            this.street.smash(prop, STREET_COOLDOWN.mailbox);
+            this.audio.clang();
+            this.dustBurst(prop.def.x, prop.def.z, 'paper', 1);
+            this.ui.toast(`Mailbox smashed · +$${loot}`, 'success', 2.2);
+          }
+          this.ui.closeDialog();
+        },
+      };
+      this.ui.showDialog({
+        speaker: 'Mailbox',
+        text: 'Caligo Post · stamped letters and parcels. The lock has seen better days.',
+        options,
+      });
+      return;
+    }
+    if (kind === 'dumpster') {
+      const options: DialogOption[] = [
+        { id: 'street:dumpster:search', label: 'Search dumpster', note: 'Rummage for loot', primary: true },
+        { id: 'street:dumpster:tip', label: 'Knock it over', note: 'Tip it with a shove' },
+        { id: 'close', label: 'Leave' },
+      ];
+      this.dialogActions = {
+        'street:dumpster:search': () => {
+          if (prop.state === 'ready') {
+            const loot = this.streetSearchLoot('dumpster');
+            this.street.search(prop, STREET_COOLDOWN.dumpster);
+            this.audio.rummage();
+            this.dustBurst(prop.def.x, prop.def.z, 'trash', 0.8);
+            this.ui.toast(loot.text, loot.kind, 2.4);
+          }
+          this.ui.closeDialog();
+        },
+        'street:dumpster:tip': () => {
+          if (prop.state === 'ready') {
+            this.street.topple(prop, STREET_COOLDOWN.dumpster);
+            this.audio.clang();
+            this.dustBurst(prop.def.x, prop.def.z, 'trash', 1);
+            this.ui.toast('Dumpster knocked over', 'info', 1.8);
+          }
+          this.ui.closeDialog();
+        },
+      };
+      this.ui.showDialog({
+        speaker: 'Dumpster',
+        text: 'It smells like the whole harbor. Search it, or knock it over.',
+        options,
+      });
+      return;
+    }
+    if (kind === 'trashcan') {
+      const options: DialogOption[] = [
+        { id: 'street:trashcan:search', label: 'Search trash can', note: 'Rummage for loot', primary: true },
+        { id: 'street:trashcan:tip', label: 'Knock it over', note: 'Tip it with a shove' },
+        { id: 'close', label: 'Leave' },
+      ];
+      this.dialogActions = {
+        'street:trashcan:search': () => {
+          if (prop.state === 'ready') {
+            const loot = this.streetSearchLoot('trashcan');
+            this.street.search(prop, STREET_COOLDOWN.trashcan);
+            this.audio.rummage();
+            this.dustBurst(prop.def.x, prop.def.z, 'trash', 0.6);
+            this.ui.toast(loot.text, loot.kind, 2.4);
+          }
+          this.ui.closeDialog();
+        },
+        'street:trashcan:tip': () => {
+          if (prop.state === 'ready') {
+            this.street.topple(prop, STREET_COOLDOWN.trashcan);
+            this.audio.clang();
+            this.dustBurst(prop.def.x, prop.def.z, 'trash', 0.8);
+            this.ui.toast('Trash can knocked over', 'info', 1.8);
+          }
+          this.ui.closeDialog();
+        },
+      };
+      this.ui.showDialog({
+        speaker: 'Trash Can',
+        text: 'A dented street can. Something might be inside.',
+        options,
+      });
+    }
+  }
+
+  private streetSearchLoot(kind: 'dumpster' | 'trashcan'): { text: string; kind: 'success' | 'info' } {
+    const p = this.player;
+    const r = Math.random();
+    if (kind === 'dumpster') {
+      if (r < 0.5) {
+        const amt = 12 + Math.floor(Math.random() * 34);
+        this.addCash(amt);
+        this.audio.cash();
+        return { text: `Found $${amt} in the dumpster`, kind: 'success' };
+      }
+      if (r < 0.68) {
+        if (p.medkits < 9) {
+          p.medkits += 1;
+          this.audio.pickup();
+          return { text: 'Found a medkit in the dumpster', kind: 'success' };
+        }
+        const amt = 15;
+        this.addCash(amt);
+        this.audio.cash();
+        return { text: `Found $${amt} in the dumpster`, kind: 'success' };
+      }
+      if (r < 0.84) {
+        const max = WEAPON_BY_ID.pistol.ammoMax ?? 144;
+        p.reserve.pistol = Math.min(max, (p.reserve.pistol ?? 0) + 12);
+        this.audio.pickup();
+        return { text: 'Found 12 pistol rounds', kind: 'success' };
+      }
+      return { text: 'Nothing useful — just old receipts', kind: 'info' };
+    }
+    if (r < 0.45) {
+      const amt = 3 + Math.floor(Math.random() * 10);
+      this.addCash(amt);
+      this.audio.cash();
+      return { text: `Found $${amt} in the trash can`, kind: 'success' };
+    }
+    if (r < 0.55) {
+      if (p.medkits < 9) {
+        p.medkits += 1;
+        this.audio.pickup();
+        return { text: 'Found a medkit in the trash can', kind: 'success' };
+      }
+      return { text: 'Nothing but crumpled wrappers', kind: 'info' };
+    }
+    if (r < 0.7) {
+      const max = WEAPON_BY_ID.pistol.ammoMax ?? 144;
+      p.reserve.pistol = Math.min(max, (p.reserve.pistol ?? 0) + 6);
+      this.audio.pickup();
+      return { text: 'Found 6 pistol rounds', kind: 'success' };
+    }
+    return { text: 'Nothing but crumpled wrappers', kind: 'info' };
+  }
+
+  private seatOnBench(prop: StreetProp, minutes: number): void {
+    const p = this.player;
+    if (p.inVehicle || p.insideInterior) { this.ui.closeDialog(); return; }
+    this.clearSeated();
+    this.seatedProp = prop;
+    this.street.setOccupied(prop, true);
+    p.x = prop.def.x;
+    p.z = prop.def.z;
+    p.y = this.floorAt(p.x, p.z, 999);
+    p.heading = prop.def.ry;
+    p.vx = 0; p.vz = 0; p.vy = 0; p.onGround = true; p.sprinting = false; p.aiming = false; p.swimming = false;
+    this.camYaw = prop.def.ry;
+    this.env.advanceTime(minutes / 60);
+    p.stamina = 1;
+    this.rhea.root.visible = true;
+    this.rhea.root.position.set(p.x, p.y - 0.22, p.z);
+    this.rhea.root.rotation.set(0, p.heading, 0);
+    this.rhea.setMode('sit');
+    this.rhea.setAiming(false);
+    this.rhea.update(0.016, 0, {});
+    this.audio.uiClick();
+    const label = minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60} hour${minutes === 60 ? '' : 's'}` : `${minutes} minutes`;
+    this.ui.toast(`${label} pass on the bench`, 'info', 2.2);
+    this.ui.closeDialog();
+  }
+
+  private standUpFromBench(): void {
+    const prop = this.seatedProp;
+    if (!prop) return;
+    const p = this.player;
+    this.seatedProp = null;
+    this.street.setOccupied(prop, false);
+    const fx = Math.sin(prop.def.ry), fz = Math.cos(prop.def.ry);
+    let nx = prop.def.x + fx * 1.15;
+    let nz = prop.def.z + fz * 1.15;
+    const res = this.collision.resolveCircle(nx, nz, 0.38, 0.4, 1.6);
+    nx = res.x; nz = res.z;
+    p.x = nx; p.z = nz; p.y = groundHeightAt(nx, nz, 999);
+    p.vx = 0; p.vz = 0; p.vy = 0; p.onGround = true;
+    this.rhea.setMode('locomotion');
+    this.rhea.root.position.set(p.x, p.y, p.z);
+    this.street.startCooldown(prop, STREET_COOLDOWN.bench);
+  }
+
+  private callTaxi(prop: StreetProp, dest: TaxiDestination): void {
+    const p = this.player;
+    if (prop.state !== 'ready' || this.taxiRide || p.inVehicle || p.insideInterior) { this.ui.closeDialog(); return; }
+    this.clearSeated();
+    const fare = Math.min(p.cash, TAXI_FARE);
+    if (fare > 0) this.addCash(-fare);
+    this.street.startCooldown(prop, STREET_COOLDOWN.payphone);
+    this.ui.closeDialog();
+    this.audio.phone();
+    this.startTaxiRide(dest);
+  }
+
+  private nearestRoadPose(x: number, z: number): { x: number; z: number; heading: number } {
+    const info = ROADS.nearestRoadInfo(x, z, 30);
+    if (info) {
+      const edge = info.edge;
+      let best: { x: number; z: number; heading: number } | null = null;
+      let bd = Infinity;
+      for (const dir of [1, -1] as const) {
+        const lane = ROADS.lanePoints(edge.id, dir);
+        for (let i = 0; i < lane.length; i++) {
+          const pt = lane[i];
+          const d = (pt.x - x) ** 2 + (pt.z - z) ** 2;
+          if (d < bd) {
+            bd = d;
+            const q = lane[Math.min(lane.length - 1, i + 1)];
+            const r = lane[Math.max(0, i - 1)];
+            const hx = (q.x - pt.x) || (pt.x - r.x);
+            const hz = (q.z - pt.z) || (pt.z - r.z);
+            best = { x: pt.x, z: pt.z, heading: Math.atan2(hx, hz) };
+          }
+        }
+      }
+      if (best) return best;
+    }
+    return { x: x + Math.sin(this.player.heading) * 8, z: z + Math.cos(this.player.heading) * 8, heading: this.player.heading };
+  }
+
+  private startTaxiRide(dest: TaxiDestination): void {
+    const p = this.player;
+    const pose = this.nearestRoadPose(p.x, p.z);
+    const route = ROADS.findPointRoute(pose.x, pose.z, dest.x, dest.z, true);
+    const points: Array<{ x: number; z: number }> = [{ x: pose.x, z: pose.z }];
+    const raw = route && route.points.length ? route.points : [{ x: dest.x, z: dest.z }];
+    for (const pt of raw) {
+      const last = points[points.length - 1];
+      if (Math.hypot(pt.x - last.x, pt.z - last.z) > 0.6) points.push({ x: pt.x, z: pt.z });
+    }
+    const last = points[points.length - 1];
+    if (Math.hypot(dest.x - last.x, dest.z - last.z) > 0.6) points.push({ x: dest.x, z: dest.z });
+    let total = 0;
+    for (let i = 1; i < points.length; i++) {
+      total += Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z);
+    }
+    const taxi = this.vehicles.spawn('taxi', pose.x, pose.z, pose.heading, {
+      owner: 'mission', label: 'Caligo Cab', color: '#e7b51d', noDespawn: true,
+    });
+    const duration = clamp(total / 140, 2.4, 10);
+    const speed = points.length > 1 ? total / duration : 1;
+    this.taxiRide = { taxi, points, idx: 1, speed, dest, heading: pose.heading };
+    if (p.inVehicle) this.exitVehicle(true);
+    p.inVehicle = taxi;
+    p.vx = 0; p.vz = 0; p.vy = 0; p.aiming = false; p.swimming = false; p.onGround = true;
+    p.x = taxi.x; p.y = taxi.y; p.z = taxi.z; p.heading = taxi.heading;
+    this.rhea.root.visible = false;
+    this.ui.setMode('driving');
+    this.camYaw = pose.heading; this.camPitch = 0.24; this.camDist = 6.3; this.lookIdle = 5;
+    this.ui.feed(`Caligo Cab to ${dest.label} · $${TAXI_FARE}`, 'info');
+  }
+
+  private updateTaxiRide(dt: number): void {
+    const ride = this.taxiRide;
+    if (!ride) return;
+    const p = this.player;
+    const taxi = ride.taxi;
+    if (!this.vehicles.vehicles.includes(taxi)) {
+      this.taxiRide = null;
+      if (p.inVehicle === taxi) p.inVehicle = null;
+      this.rhea.root.visible = true;
+      this.ui.setMode('foot');
+      return;
+    }
+    const points = ride.points;
+    let remaining = ride.speed * dt;
+    let x = taxi.x;
+    let z = taxi.z;
+    let desired = ride.heading;
+    while (ride.idx < points.length) {
+      const target = points[ride.idx];
+      const dx = target.x - x, dz = target.z - z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.001) { ride.idx++; continue; }
+      desired = Math.atan2(dx, dz);
+      if (d <= remaining) {
+        x = target.x; z = target.z; remaining -= d; ride.idx++;
+        if (remaining <= 0) break;
+      } else {
+        x += (dx / d) * remaining; z += (dz / d) * remaining; remaining = 0;
+        break;
+      }
+    }
+    ride.heading = turnToward(ride.heading, desired, dt * 9);
+    if (ride.idx >= points.length) {
+      this.finishTaxiRide();
+      return;
+    }
+    const gy = groundHeightAt(x, z, 999);
+    taxi.teleport(x, gy, z, ride.heading);
+    taxi.speed = 13;
+    p.x = x; p.y = gy; p.z = z; p.heading = ride.heading; p.vx = 0; p.vz = 0; p.vy = 0; p.onGround = true;
+  }
+
+  private finishTaxiRide(): void {
+    const ride = this.taxiRide;
+    if (!ride) return;
+    const p = this.player;
+    const taxi = ride.taxi;
+    const dest = ride.dest;
+    this.taxiRide = null;
+    taxi.owner = 'parked';
+    taxi.noDespawn = false;
+    taxi.speed = 0; taxi.vx = 0; taxi.vz = 0; taxi.brake = 1; taxi.handbrake = true;
+    const back = taxi.heading + Math.PI;
+    const bx = dest.x + Math.sin(back) * 8;
+    const bz = dest.z + Math.cos(back) * 8;
+    const tbres = this.collision.resolveCircle(bx, bz, 1.1, 0.4, 1.5);
+    taxi.teleport(tbres.x, groundHeightAt(tbres.x, tbres.z, 999), tbres.z, back);
+    if (p.inVehicle === taxi) p.inVehicle = null;
+    let px = dest.x, pz = dest.z;
+    const res = this.collision.resolveCircle(px, pz, 0.4, 0.4, 1.6);
+    px = res.x; pz = res.z;
+    p.x = px; p.z = pz; p.y = groundHeightAt(px, pz, 999);
+    p.vx = 0; p.vz = 0; p.vy = 0; p.onGround = true; p.swimming = false; p.aiming = false;
+    p.heading = back;
+    this.camYaw = back; this.camPitch = 0.24; this.camDist = 4.7; this.lookIdle = 10;
+    this.rhea.root.visible = true;
+    this.rhea.root.position.set(p.x, p.y, p.z);
+    this.rhea.root.rotation.set(0, p.heading, 0);
+    this.ui.setMode('foot');
+    this.audio.uiClick();
+    this.ui.toast(`Caligo Cab · arrived in ${dest.label}`, 'success', 2.6);
+    this.chunks.preloadSync(p.x, p.z, 1);
+    this.traffic.ensureParked(p.x, p.z);
+  }
+
+  private cancelTaxiRide(): void {
+    const ride = this.taxiRide;
+    if (!ride) return;
+    this.taxiRide = null;
+    if (this.vehicles.vehicles.includes(ride.taxi)) {
+      ride.taxi.owner = 'parked';
+      ride.taxi.noDespawn = false;
+      ride.taxi.speed = 0;
+    }
+    const p = this.player;
+    if (p.inVehicle === ride.taxi) {
+      p.inVehicle = null;
+      p.x = ride.taxi.x; p.z = ride.taxi.z; p.y = groundHeightAt(p.x, p.z, 999);
+      p.vx = 0; p.vz = 0; p.vy = 0; p.onGround = true;
+      this.rhea.root.visible = true;
+      this.rhea.root.position.set(p.x, p.y, p.z);
+      this.ui.setMode('foot');
+    }
+  }
+
+  /** Use an interior object (TV, radio, light, container, bed) in the generated interior. */
+  private useLifeObject(id: string): boolean {
+    const res = this.interiors.useInteractable(id);
+    if (!res) return false;
+    const p = this.player;
+    if (res.type === 'toggle') {
+      this.audio.uiClick();
+      this.ui.feed(`${res.label} ${res.on ? 'on' : 'off'}`, 'info');
+      return true;
+    }
+    if (res.type === 'empty') {
+      this.audio.uiClick();
+      this.ui.toast(`${containerLabel(res.container)} already searched — restocks in ${Math.ceil(res.restock)}s`, 'info', 2.2);
+      return true;
+    }
+    if (res.type === 'loot') {
+      const loot = res.loot;
+      if (loot.kind === 'food') {
+        p.health = Math.min(p.maxHealth, p.health + loot.amount);
+        this.audio.heal();
+        this.ui.toast(`Found food · +${loot.amount} health`, 'success', 2.2);
+      } else if (loot.kind === 'cash') {
+        this.addCash(loot.amount);
+        this.audio.cash();
+        this.ui.toast(`Found $${loot.amount} in the ${containerLabel(res.container).toLowerCase()}`, 'success', 2.2);
+      } else if (loot.kind === 'medkit') {
+        p.medkits = Math.min(9, p.medkits + loot.amount);
+        this.audio.pickup();
+        this.ui.toast(`Found medkit${loot.amount > 1 ? 's' : ''} ×${loot.amount}`, 'success', 2.2);
+      } else {
+        p.reserve.pistol = Math.min(WEAPON_BY_ID.pistol.ammoMax ?? 144, (p.reserve.pistol ?? 0) + loot.amount);
+        if (p.owned.has('smg')) p.reserve.smg = Math.min(WEAPON_BY_ID.smg.ammoMax ?? 270, (p.reserve.smg ?? 0) + Math.round(loot.amount * 1.4));
+        if (p.owned.has('shotgun')) p.reserve.shotgun = Math.min(WEAPON_BY_ID.shotgun.ammoMax ?? 54, (p.reserve.shotgun ?? 0) + Math.round(loot.amount * 0.5));
+        this.audio.pickup();
+        this.ui.toast(`Found ${loot.amount} rounds`, 'success', 2.2);
+      }
+      return true;
+    }
+    if (res.type === 'bed') { this.showBedDialog(res.safehouse); return true; }
+    return true;
+  }
+
+  private showBedDialog(safehouse = true): void {
     this.showDialog({
-      speaker: 'Apartment', text: 'Save your progress and sleep until morning? Your health will be restored.',
+      speaker: safehouse ? 'Safehouse' : 'Bed',
+      text: safehouse
+        ? 'This safehouse is secure. Save your progress and sleep until morning? Your health will be restored.'
+        : 'Rest here and wait until morning? Your health will recover.',
       options: [
-        { id: 'bed:save', label: 'Save & sleep until 07:00', primary: true },
+        { id: safehouse ? 'bed:save' : 'bed:rest', label: safehouse ? 'Save & sleep until 07:00' : 'Rest until 07:00', primary: true },
         { id: 'close', label: 'Not now' },
       ],
     });
@@ -1841,12 +3082,13 @@ export class Game {
 
   private closeDialogWith(id: string): void {
     const fn = this.dialogActions[id];
+    this.elevatorDialogOpen = false;
     if (this.ui.dialogOpen) this.ui.closeDialog();
     if (fn) fn();
   }
 
   private onDialogOption(id: string): void {
-    if (id === 'close') { this.ui.closeDialog(); return; }
+    if (id === 'close') { this.elevatorDialogOpen = false; this.ui.closeDialog(); return; }
     const fn = this.dialogActions[id];
     if (id.startsWith('mission:')) {
       this.ui.closeDialog();
@@ -1864,12 +3106,29 @@ export class Game {
       }
       return;
     }
+    if (id === 'bed:rest') {
+      this.ui.closeDialog();
+      this.player.health = this.player.maxHealth;
+      this.player.stamina = 1;
+      this.env.setTime(7.2);
+      this.env.setWeather('clear', true);
+      this.ui.toast('Rested · Health restored', 'success');
+      return;
+    }
     if (fn) { fn(); }
     else this.ui.closeDialog();
   }
 
   private talkTo(key: string): void {
     const p = this.player;
+    const shop = this.interiors.currentShop;
+    if (shop && key === 'keeper') { this.talkToShop(shop); return; }
+    const lifeLine = this.interiors.npcLine(key);
+    if (lifeLine) {
+      this.dialogActions = {};
+      this.ui.showDialog({ speaker: lifeLine.name, text: lifeLine.text, options: [{ id: 'close', label: 'Leave' }] });
+      return;
+    }
     const opts: DialogOption[] = [];
     let speaker = ''; let text = '';
     const addMission = (id: string, label: string) => {
@@ -2002,6 +3261,8 @@ export class Game {
     if (!def) return false;
     if (this.missions.active) { this.ui.toast('Finish your current mission first', 'warn', 1.8); return false; }
     if (id === 'bounty' && this.police.wantedStars > 0) { this.ui.toast('Sgt. Okafor: Come back when you are not wanted', 'warn', 2.2); return false; }
+    if (this.taxiRide) this.cancelTaxiRide();
+    this.clearSeated();
     if (this.player.insideInterior) { this.exitInteriorToWorld(true, true); }
     if (id === 'embercircuit' && this.player.inVehicle?.isBoat) { this.ui.toast('Bring a road vehicle to the circuit', 'warn'); return false; }
     return this.missions.start(id, this.missionCtx());
@@ -2179,11 +3440,12 @@ export class Game {
       } else {
         // Rural towns / landmarks / roadside
         const anchors: Array<[number, number, number]> = [
-          [900, -1400, 70], [1900, 1360, 80], [3380, 800, 70], [3300, 2540, 80], [-660, -1460, 26],
-          [-1260, -760, 60], [220, -1030, 60], [1430, -1960, 60], [-260, -2440, 60],
-          [-900, -1900, 1], [0, 0, 0],
+          [PINEHAVEN.xs[0] + 250, PINEHAVEN.mainZ, 70], [RUSTWATER.xs[0] + 300, RUSTWATER.mainZ, 80],
+          [AIRSTRIP.runwayX, (AIRSTRIP.minZ + AIRSTRIP.maxZ) / 2, 70], [(REFINERY.minX + REFINERY.maxX) / 2, (REFINERY.minZ + REFINERY.maxZ) / 2, 80],
+          [-660, -2560, 26],
         ];
-        anchors[10] = [p.x, p.z, 46];
+        for (const f of FARMS) anchors.push([f.x, f.z, 60]);
+        anchors.push([LAKE.x, LAKE.z, 1], [p.x, p.z, 46]);
         const a = anchors[Math.floor(Math.random() * anchors.length)];
         const ang = Math.random() * Math.PI * 2, r = 8 + Math.random() * a[2];
         sx = a[0] + Math.sin(ang) * r; sz = a[1] + Math.cos(ang) * r;
@@ -2323,11 +3585,13 @@ export class Game {
     const p = this.player;
     if (p.insideInterior) return this.interiors.currentTitle();
     const x = p.x, z = p.z;
-    if (x > 560 && x < 1240 && z > -1700 && z < -1100) return 'Pinehaven';
-    if (x > 1500 && x < 2320 && z > 1040 && z < 1800) return 'Rustwater';
-    if (x > 3120 && x < 3580 && z > 420 && z < 1160) return 'Rustwater Airstrip';
-    if (x > 3080 && x < 3520 && z > 2320 && z < 2760) return 'Old Refinery';
-    if (Math.hypot(x + 900, z + 1900) < 560) return 'Lake Sable';
+    const pineX1 = PINEHAVEN.xs[PINEHAVEN.xs.length - 1], pineZ1 = PINEHAVEN.zs[PINEHAVEN.zs.length - 1];
+    if (x > PINEHAVEN.xs[0] - 90 && x < pineX1 + 90 && z > PINEHAVEN.zs[0] - 100 && z < pineZ1 + 100) return 'Pinehaven';
+    const rwX1 = RUSTWATER.xs[RUSTWATER.xs.length - 1], rwZ1 = RUSTWATER.zs[RUSTWATER.zs.length - 1];
+    if (x > RUSTWATER.xs[0] - 100 && x < rwX1 + 100 && z > RUSTWATER.zs[0] - 80 && z < rwZ1 + 80) return 'Rustwater';
+    if (x > AIRSTRIP.minX - 60 && x < AIRSTRIP.maxX + 20 && z > AIRSTRIP.minZ - 80 && z < AIRSTRIP.maxZ + 60) return 'Rustwater Airstrip';
+    if (x > REFINERY.minX - 50 && x < REFINERY.maxX + 40 && z > REFINERY.minZ - 40 && z < REFINERY.maxZ + 40) return 'Old Refinery';
+    if (Math.hypot(x - LAKE.x, z - LAKE.z) < 560) return 'Lake Sable';
     if (regionAt(x, z) === 'city') { const d = districtAtPoint(x, z); if (d) return titleCase(d); }
     const r = regionAt(x, z);
     return r === 'desert' ? 'Rustwater Desert' : 'Pinehaven Countryside';
@@ -2347,8 +3611,37 @@ export class Game {
     const p = this.player;
     const ms: MapMarker[] = [];
     if (p.insideInterior) {
-      ms.push({ x: INTERIORS[p.insideInterior].originX, z: 5.6, kind: 'custom', label: 'Door' });
-      const id = p.insideInterior;
+      const curId = p.insideInterior;
+      if (this.interiors.currentShop) {
+        ms.push({ x: this.interiors.currentOriginX(), z: this.interiors.currentExitZ(), kind: 'custom', label: 'Door' });
+        const keeper = this.interiors.npc('keeper');
+        if (keeper) ms.push({ x: keeper.x, z: keeper.z, kind: 'npc', label: keeper.name });
+        return ms;
+      }
+      const plan = this.interiors.currentPlan();
+      if (plan) {
+        ms.push({ x: plan.doorX, z: plan.exitZ, kind: 'custom', label: 'Door' });
+        for (const n of this.interiors.generatedNpcEntries()) {
+          if (!n.dead) ms.push({ x: n.x, z: n.z, kind: 'npc', label: n.name });
+        }
+        const bed = this.interiors.generatedBedMarker();
+        if (bed) ms.push({ x: bed.x, z: bed.z, kind: 'safehouse', label: bed.safehouse ? 'Safehouse bed' : 'Bed' });
+        return ms;
+      }
+      const floorPlan = this.interiors.currentFloorPlan();
+      if (floorPlan) {
+        if (floorPlan.door) ms.push({ x: floorPlan.door.x, z: floorPlan.door.z, kind: 'custom', label: 'Door' });
+        for (const n of this.interiors.generatedNpcEntries()) {
+          if (!n.dead) ms.push({ x: n.x, z: n.z, kind: 'npc', label: n.name });
+        }
+        return ms;
+      }
+      if (!this.isSpecialInteriorId(curId)) {
+        ms.push({ x: this.interiors.currentOriginX(), z: this.interiors.currentExitZ(), kind: 'custom', label: 'Door' });
+        return ms;
+      }
+      ms.push({ x: INTERIORS[curId].originX, z: 5.6, kind: 'custom', label: 'Door' });
+      const id: InteriorId = curId;
       const keys = id === 'precinct' ? ['hale', 'sergeant'] : id === 'safehouse' ? [] : id === 'armory' ? ['clerk'] : id === 'garage' ? ['bex'] : id === 'dinerRustwater' ? ['sol'] : ['jonah'];
       for (const k of keys) { const ped = this.interiors.npc(k); if (ped) ms.push({ x: ped.x, z: ped.z, kind: 'npc', label: ped.name }); }
       if (id === 'safehouse') ms.push({ x: INTERIORS[id].originX - 6.4, z: -3.0, kind: 'safehouse', label: 'Bed' });
@@ -2370,6 +3663,10 @@ export class Game {
     ms.push({ x: POI.rustwaterDinerDoor.exitX, z: POI.rustwaterDinerDoor.exitZ, kind: 'shop', label: 'Rustwater Diner' });
     ms.push({ x: POI.garageService.x, z: POI.garageService.z, kind: 'garage', label: 'Calloway Auto' });
     ms.push({ x: POI.precinctDoor.exitX, z: POI.precinctDoor.exitZ, kind: 'precinct', label: '3rd Precinct' });
+    // Nearby working shops
+    for (const s of this.nearbyShops(p.x, p.z, 210, 5)) {
+      ms.push({ x: s.doorX, z: s.doorZ, kind: 'shop', label: s.name });
+    }
     // Nearby caches
     for (let i = 0; i < COLLECTIBLES.length; i++) {
       const c = COLLECTIBLES[i];
@@ -2402,6 +3699,7 @@ export class Game {
     const hh = Math.floor(h), mm = Math.floor((h - hh) * 60);
     const clock = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
     this.ui.updateClock(this.locationName(), clock, this.env.getWeatherLabel());
+    this.ui.updateFloor(this.interiors.currentFloorLabel());
     this.ui.updateMoney(p.cash);
     const w = this.currentWeapon();
     if (w.kind === 'gun') this.ui.updateWeapon(w.name, p.reloadT > 0 ? 0 : (p.mag[w.id] ?? 0), p.reserve[w.id] ?? 0);
@@ -2438,7 +3736,28 @@ export class Game {
     const markers = this.buildMarkers();
     if (p.insideInterior) {
       this.minimapT -= 1;
-      drawMinimap(this.ui.minimap, p.x, p.z, p.heading, 9.5, markers, performance.now() / 1000, true);
+      const plan = this.interiors.currentPlan();
+      const floorPlan = this.interiors.currentFloorPlan();
+      if (floorPlan) {
+        const x0 = floorPlan.minX, x1 = floorPlan.maxX, z0 = floorPlan.minZ, z1 = floorPlan.maxZ;
+        const maxD = Math.max(
+          Math.hypot(p.x - x0, p.z - z0), Math.hypot(p.x - x1, p.z - z0),
+          Math.hypot(p.x - x0, p.z - z1), Math.hypot(p.x - x1, p.z - z1),
+        );
+        const radius = Math.max(9.5, maxD + 1.5);
+        drawMinimap(this.ui.minimap, p.x, p.z, p.heading, radius, markers, performance.now() / 1000, true, floorPlan);
+      } else if (plan) {
+        const x0 = plan.originX - plan.width / 2, x1 = plan.originX + plan.width / 2;
+        const z0 = -plan.depth / 2, z1 = plan.depth / 2;
+        const maxD = Math.max(
+          Math.hypot(p.x - x0, p.z - z0), Math.hypot(p.x - x1, p.z - z0),
+          Math.hypot(p.x - x0, p.z - z1), Math.hypot(p.x - x1, p.z - z1),
+        );
+        const radius = Math.max(9.5, maxD + 1.5);
+        drawMinimap(this.ui.minimap, p.x, p.z, p.heading, radius, markers, performance.now() / 1000, true, plan);
+      } else {
+        drawMinimap(this.ui.minimap, p.x, p.z, p.heading, 9.5, markers, performance.now() / 1000, true);
+      }
       this.minimapT = 3;
     } else {
       this.minimapT -= 1;
@@ -2450,7 +3769,10 @@ export class Game {
     }
     // World map panel
     if (this.ui.panel === 'map') {
-      drawWorldMap(this.ui.worldMap, p.insideInterior ? POI.dinerDoor.exitX : p.x, p.insideInterior ? POI.dinerDoor.exitZ : p.z, p.heading, markers, performance.now() / 1000);
+      const wb = this.interiors.currentBuilding();
+      const wmx = p.insideInterior ? (wb ? wb.doorX : POI.dinerDoor.exitX) : p.x;
+      const wmz = p.insideInterior ? (wb ? wb.doorZ : POI.dinerDoor.exitZ) : p.z;
+      drawWorldMap(this.ui.worldMap, wmx, wmz, p.heading, markers, performance.now() / 1000);
       this.mapRefreshT -= 1;
       if (this.mapRefreshT <= 0) { this.mapRefreshT = 20; this.refreshMapSide(); }
     }
@@ -2507,6 +3829,12 @@ export class Game {
   getDebugState(): Record<string, unknown> {
     const p = this.player;
     const w = this.currentWeapon();
+    const curBuilding = this.interiors.currentBuilding();
+    const curPlan = this.interiors.currentPlan();
+    const nearbyBuilt = nearbyBuildings(p.x, p.z, 160).filter((b) => !(b.specialId && b.interiorId));
+    // Keep the nearest non-commercial generated buildings first so callers reach a custom interior
+    // even where a ground-floor shop front shares the same door.
+    nearbyBuilt.sort((a, b) => (a.type === 'shop' ? 1 : 0) - (b.type === 'shop' ? 1 : 0));
     return {
       state: this.state,
       ready: this.ready,
@@ -2515,13 +3843,66 @@ export class Game {
       chunks: { ...this.chunks.stats, lamps: this.chunks.lamps.length },
       errors: this.errors.slice(),
       sites: SPECIAL_SITES.map((s) => ({ id: s.id, name: s.name, kind: s.kind, x: Math.round((s.minX + s.maxX) / 2), z: Math.round((s.minZ + s.maxZ) / 2), doorX: +s.doorX.toFixed(2), doorZ: +s.doorZ.toFixed(2), doorNX: s.doorNX, doorNZ: s.doorNZ, exitX: s.exitX !== undefined ? +s.exitX.toFixed(2) : null, exitZ: s.exitZ !== undefined ? +s.exitZ.toFixed(2) : null, interiorId: s.interiorId ?? null })),
+      buildings: { count: buildingCount(), nearby: nearbyBuilt.slice(0, 16).map(buildingSummary) },
+      building: curBuilding ? {
+        ...buildingSummary(curBuilding),
+        floor: this.interiors.currentFloorIndex(),
+        floorLabel: this.interiors.currentFloorLabel(),
+        floorPurpose: this.interiors.currentFloorPurpose(),
+        floors: this.interiors.currentFloorCount(),
+        core: this.interiors.currentCore()?.type ?? 'none',
+        plan: curPlan ? {
+          width: curPlan.width, depth: curPlan.depth, type: curPlan.type, wallMat: curPlan.wallMat, floorMat: curPlan.floorMat,
+          doorX: +curPlan.doorX.toFixed(2), exitZ: +curPlan.exitZ.toFixed(2),
+          spawnX: +curPlan.spawnX.toFixed(2), spawnZ: +curPlan.spawnZ.toFixed(2),
+          rooms: curPlan.rooms.length, walls: curPlan.walls.length, fixtures: curPlan.fixtures.length,
+          windows: curPlan.windows.length, lights: curPlan.lights.length, signature: curPlan.signature,
+        } : null,
+      } : null,
+      generatedInteriorLoaded: this.interiors.hasGeneratedSlot(),
+      interiorFloor: this.interiors.currentBuilding() ? {
+        index: this.interiors.currentFloorIndex(),
+        label: this.interiors.currentFloorLabel(),
+        purpose: this.interiors.currentFloorPurpose(),
+        floors: this.interiors.currentFloorCount(),
+        core: this.interiors.currentCore()?.type ?? 'none',
+        triggers: this.interiors.currentTriggers(),
+        layout: this.interiors.currentFloorLayout() ? {
+          windows: this.interiors.currentFloorLayout()!.windows.length,
+          lights: this.interiors.currentFloorLayout()!.lights.length,
+          furniture: this.interiors.currentFloorLayout()!.furniture.length,
+          npcSpots: this.interiors.currentFloorLayout()!.npcSpots.length,
+          rooms: this.interiors.currentFloorLayout()!.rooms.length,
+          walls: this.interiors.currentFloorLayout()!.walls.length,
+        } : (curPlan ? {
+          windows: curPlan.windows.length,
+          lights: curPlan.lights.length,
+          furniture: curPlan.fixtures.length,
+          npcSpots: this.interiors.currentFloorSpots().length,
+          rooms: curPlan.rooms.length,
+          walls: curPlan.walls.length,
+        } : null),
+      } : null,
+      interiorLife: this.interiors.generatedLifeDebug(),
+      shop: this.interiors.currentShop ? {
+        id: this.interiors.currentShop.id,
+        type: this.interiors.currentShop.type,
+        name: this.interiors.currentShop.name,
+        keeper: this.interiors.currentShop.keeperName,
+        stock: Object.fromEntries(this.getShopStock(this.interiors.currentShop).entries()),
+      } : null,
+      shopsNearby: this.nearbyShops(p.x, p.z, 210, 12).map((s) => ({ id: s.id, type: s.type, name: s.name, doorX: +s.doorX.toFixed(2), doorZ: +s.doorZ.toFixed(2) })),
       player: {
         mode: p.inVehicle ? (p.inVehicle.isBoat ? 'boat' : 'driving') : 'foot',
         region: p.insideInterior ? 'interior' : regionAt(p.x, p.z),
         inside: p.insideInterior,
+        floor: this.interiors.currentFloorIndex(),
+        floorLabel: this.interiors.currentFloorLabel(),
+        floorPurpose: this.interiors.currentFloorPurpose(),
         x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2), heading: +p.heading.toFixed(2),
-        health: +p.health.toFixed(1), armor: +p.armor.toFixed(1), stamina: +p.stamina.toFixed(2), cash: p.cash,
+        health: +p.health.toFixed(1), armor: +p.armor.toFixed(1), stamina: +p.stamina.toFixed(2), cash: p.cash, bank: p.bank,
         alive: p.alive, swimming: p.swimming, aiming: p.aiming, medkits: p.medkits,
+        hairstyle: p.hairstyle, hat: p.hat, outfit: p.outfit,
         inVehicle: p.inVehicle ? { id: p.inVehicle.id, spec: p.inVehicle.spec.id, speedKmh: Math.round(p.inVehicle.speedKmh), health: Math.round(p.inVehicle.health), label: p.inVehicle.label } : null,
         insideInterior: p.insideInterior,
         weapon: w.id, mag: w.kind === 'gun' ? p.mag[w.id] ?? 0 : null, reserve: w.kind === 'gun' ? p.reserve[w.id] ?? 0 : null,
@@ -2533,8 +3914,15 @@ export class Game {
         id: this.missions.active.def.id, title: this.missions.active.def.title, stage: this.missions.active.stage,
         objective: this.missions.active.objective, marker: this.missions.active.marker, timer: +this.missions.active.timer.toFixed(1),
       } : null,
-      missions: { completed: Array.from(this.missions.completed), available: this.missions.available().map((d) => d.id), bestRace: +this.missions.bestRace.toFixed(1) },
+      missions: { completed: Array.from(this.missions.completed), available: this.missions.available().map((d) => d.id), bestRace: +this.missions.bestRace.toFixed(1), bestStadium: +this.missions.bestStadium.toFixed(1), bestMarket: +this.missions.bestMarket.toFixed(1) },
       caches: this.caches.size,
+      bank: p.bank,
+      seated: !!this.seatedProp,
+      taxi: this.taxiRide ? {
+        dest: this.taxiRide.dest.id,
+        x: +this.taxiRide.taxi.x.toFixed(1), z: +this.taxiRide.taxi.z.toFixed(1),
+      } : null,
+      street: this.street.getDebugState(),
       counts: {
         vehicles: this.vehicles.vehicles.length,
         traffic: this.vehicles.vehicles.filter((v) => v.owner === 'traffic').length,

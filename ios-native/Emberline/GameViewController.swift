@@ -20,23 +20,33 @@ final class GameViewController: UIViewController {
 
         let canvas = MetalCanvasView(frame: view.bounds, device: device)
         canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // The drawable is capped at 1080p (MetalCanvasView sizes it in layoutSubviews).
+        canvas.autoResizeDrawable = false
         // The renderer draws into its own HDR MSAA targets; the drawable only receives
         // the final composite, so the view needs a single sample and no depth buffer.
         canvas.colorPixelFormat = .bgra8Unorm_srgb
         canvas.depthStencilPixelFormat = .invalid
         canvas.sampleCount = 1
+        canvas.preferredFramesPerSecond = 120
         canvas.isPaused = false
         canvas.enableSetNeedsDisplay = false
         canvas.isMultipleTouchEnabled = true
-        canvas.framebufferOnly = true
+        // The renderer composites into its own LDR texture and copies the result into the
+        // drawable (and the frame-generation hook samples that texture), so the drawable must
+        // allow copying rather than being render-target only.
+        canvas.framebufferOnly = false
+        // Opaque output: the composite pass writes alpha 1.0 and the full drawable is copied
+        // over every frame, so the layer never composites against a clear/window colour.
+        canvas.isOpaque = true
+        canvas.layer.isOpaque = true
         canvas.clearColor = MTLClearColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1.0)
 
         let engine = GameEngine(device: device, colorPixelFormat: canvas.colorPixelFormat, sampleCount: 4)
-        canvas.preferredFramesPerSecond = engine.hud.neural.settings.maxFPS
         canvas.onDraw = { [weak engine] view in
             engine?.draw(view: view)
         }
         view.addSubview(canvas)
+        canvas.updateCappedDrawableSize()
         self.canvas = canvas
         self.engine = engine
 
@@ -54,9 +64,6 @@ final class GameViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if let maxFPS = view.window?.windowScene?.screen.maximumFramesPerSecond {
-            engine?.setMaxDisplayFPS(maxFPS)
-        }
         setNeedsStatusBarAppearanceUpdate()
     }
 

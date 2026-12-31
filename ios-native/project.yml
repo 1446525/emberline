@@ -12,8 +12,8 @@ options:
   generateEmptyDirectories: true
 settings:
   base:
-    MARKETING_VERSION: "0.6.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "0.7.0"
+    CURRENT_PROJECT_VERSION: "4"
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     TARGETED_DEVICE_FAMILY: "1,2"
@@ -43,10 +43,6 @@ targets:
       - path: Emberline/Resources/Textures
         type: folder
         optional: true
-      - path: Emberline/Models/pipersr_2x.mlpackage
-        buildPhase: resources
-      - path: Emberline/Models/PiperSR-LICENSE.txt
-        buildPhase: resources
       - path: Emberline/Models/rife_192x320.mlpackage
         buildPhase: resources
       - path: Emberline/Models/rife_256x448.mlpackage

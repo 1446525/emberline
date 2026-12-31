@@ -35,6 +35,173 @@ public struct LathePoint: Equatable {
     }
 }
 
+// MARK: - High-poly subdivision helpers
+
+/// Cubic Hermite interpolation between `p0` and `p1` with tangents `m0` and `m1` at `t` in 0...1.
+private func hermiteValue(_ p0: Float, _ p1: Float, _ m0: Float, _ m1: Float, _ t: Float) -> Float {
+    let t2 = t * t
+    let t3 = t2 * t
+    return (2 * t3 - 3 * t2 + 1) * p0
+        + (t3 - 2 * t2 + t) * m0
+        + (-2 * t3 + 3 * t2) * p1
+        + (t3 - t2) * m1
+}
+
+/// Tangent for one channel of a sampled sequence: the central difference in the interior and the
+/// chord at the ends.
+private func splineTangent(_ prev: Float?, _ current: Float, _ next: Float?) -> Float {
+    if let p = prev, let n = next { return 0.5 * (n - p) }
+    if let n = next { return n - current }
+    if let p = prev { return current - p }
+    return 0
+}
+
+/// Subdivides a loft's cross-sections with cubic Hermite interpolation so the hull has many
+/// intermediate rings and a smooth silhouette along its length.
+private func refineLoftSections(_ sections: [LoftSection], subdivisions: Int) -> [LoftSection] {
+    let sub = max(1, subdivisions)
+    let n = sections.count
+    guard sub > 1, n >= 2 else { return sections }
+    var tangents: [(x: Float, y: Float, z: Float, w: Float, h: Float, e: Float)] = []
+    tangents.reserveCapacity(n)
+    for i in 0..<n {
+        let s = sections[i]
+        let p: LoftSection? = i > 0 ? sections[i - 1] : nil
+        let q: LoftSection? = i + 1 < n ? sections[i + 1] : nil
+        tangents.append((
+            splineTangent(p?.x, s.x, q?.x),
+            splineTangent(p?.y, s.y, q?.y),
+            splineTangent(p?.z, s.z, q?.z),
+            splineTangent(p?.halfWidth, s.halfWidth, q?.halfWidth),
+            splineTangent(p?.halfHeight, s.halfHeight, q?.halfHeight),
+            splineTangent(p?.exponent, s.exponent, q?.exponent)
+        ))
+    }
+    var out: [LoftSection] = []
+    out.reserveCapacity((n - 1) * sub + 1)
+    for i in 0..<(n - 1) {
+        let a = sections[i], b = sections[i + 1]
+        let ta = tangents[i], tb = tangents[i + 1]
+        for k in 0..<sub {
+            if k == 0 {
+                out.append(a)
+                continue
+            }
+            let t = Float(k) / Float(sub)
+            out.append(LoftSection(
+                x: hermiteValue(a.x, b.x, ta.x, tb.x, t),
+                y: hermiteValue(a.y, b.y, ta.y, tb.y, t),
+                z: hermiteValue(a.z, b.z, ta.z, tb.z, t),
+                halfWidth: max(0.00005, hermiteValue(a.halfWidth, b.halfWidth, ta.w, tb.w, t)),
+                halfHeight: max(0.00005, hermiteValue(a.halfHeight, b.halfHeight, ta.h, tb.h, t)),
+                exponent: max(1.2, hermiteValue(a.exponent, b.exponent, ta.e, tb.e, t))
+            ))
+        }
+    }
+    out.append(sections[n - 1])
+    return out
+}
+
+/// Subdivides a lathe profile with cubic Hermite interpolation. Gentle bends (under 60 degrees)
+/// become curved, densely sampled profiles; sharper corners keep their crisp edge.
+private func refineLatheProfile(_ profile: [LathePoint], subdivisions: Int) -> [LathePoint] {
+    let sub = max(1, subdivisions)
+    let n = profile.count
+    guard sub > 1, n >= 2 else { return profile }
+    var edges: [(r: Float, t: Float)] = []
+    edges.reserveCapacity(n - 1)
+    for i in 0..<(n - 1) {
+        let dr = profile[i + 1].r - profile[i].r
+        let dt = profile[i + 1].t - profile[i].t
+        let l = max(1e-7, (dr * dr + dt * dt).squareRoot())
+        edges.append((dr / l, dt / l))
+    }
+    var incoming: [(r: Float, t: Float)] = []
+    var outgoing: [(r: Float, t: Float)] = []
+    incoming.reserveCapacity(n)
+    outgoing.reserveCapacity(n)
+    for i in 0..<n {
+        if i == 0 {
+            let d = (r: profile[1].r - profile[0].r, t: profile[1].t - profile[0].t)
+            incoming.append(d); outgoing.append(d)
+        } else if i == n - 1 {
+            let d = (r: profile[n - 1].r - profile[n - 2].r, t: profile[n - 1].t - profile[n - 2].t)
+            incoming.append(d); outgoing.append(d)
+        } else {
+            let turnDot = edges[i - 1].r * edges[i].r + edges[i - 1].t * edges[i].t
+            if turnDot > 0.5 {
+                let c = (r: 0.5 * (profile[i + 1].r - profile[i - 1].r), t: 0.5 * (profile[i + 1].t - profile[i - 1].t))
+                incoming.append(c); outgoing.append(c)
+            } else {
+                incoming.append((r: profile[i].r - profile[i - 1].r, t: profile[i].t - profile[i - 1].t))
+                outgoing.append((r: profile[i + 1].r - profile[i].r, t: profile[i + 1].t - profile[i].t))
+            }
+        }
+    }
+    var out: [LathePoint] = []
+    out.reserveCapacity((n - 1) * sub + 1)
+    for i in 0..<(n - 1) {
+        let a = profile[i], b = profile[i + 1]
+        let m0 = outgoing[i], m1 = incoming[i + 1]
+        for k in 0..<sub {
+            if k == 0 {
+                out.append(a)
+                continue
+            }
+            let t = Float(k) / Float(sub)
+            out.append(LathePoint(
+                max(0, hermiteValue(a.r, b.r, m0.r, m1.r, t)),
+                hermiteValue(a.t, b.t, m0.t, m1.t, t)
+            ))
+        }
+    }
+    out.append(profile[n - 1])
+    return out
+}
+
+/// Subdivides a swept tube's polyline with cubic Hermite interpolation, turning straight runs
+/// between points into smoothly curved, densely ringed pipe runs.
+private func refineTubePath(_ points: [Vec3], subdivisions: Int) -> [Vec3] {
+    let sub = max(1, subdivisions)
+    let n = points.count
+    guard sub > 1, n >= 3 else { return points }
+    var tangents: [Vec3] = []
+    tangents.reserveCapacity(n)
+    for i in 0..<n {
+        let p: Vec3? = i > 0 ? points[i - 1] : nil
+        let q: Vec3? = i + 1 < n ? points[i + 1] : nil
+        if let p = p, let q = q {
+            tangents.append((q - p) * 0.5)
+        } else if let q = q {
+            tangents.append(q - points[i])
+        } else if let p = p {
+            tangents.append(points[i] - p)
+        } else {
+            tangents.append(Vec3(0, 0, 0))
+        }
+    }
+    var out: [Vec3] = []
+    out.reserveCapacity((n - 1) * sub + 1)
+    for i in 0..<(n - 1) {
+        let a = points[i], b = points[i + 1]
+        let ma = tangents[i], mb = tangents[i + 1]
+        for k in 0..<sub {
+            if k == 0 {
+                out.append(a)
+                continue
+            }
+            let t = Float(k) / Float(sub)
+            out.append(Vec3(
+                hermiteValue(a.x, b.x, ma.x, mb.x, t),
+                hermiteValue(a.y, b.y, ma.y, mb.y, t),
+                hermiteValue(a.z, b.z, ma.z, mb.z, t)
+            ))
+        }
+    }
+    out.append(points[n - 1])
+    return out
+}
+
 public extension GeometryBuilder {
     /// High-polygon box with rounded edges and corners: a box of size `size` whose edges and
     /// corners are filleted by `radius`. `filletSegments` steps shape each fillet and
@@ -125,8 +292,10 @@ public extension GeometryBuilder {
 
     /// Lofts a closed hull through superellipse cross-sections ordered along +Z and caps both ends.
     /// Cross-sections are sampled at `segments` points around the ring; normals are smooth across
-    /// rings and around the ring.
-    mutating func addLoft(sections: [LoftSection], segments: Int = 24, capStart: Bool = true, capEnd: Bool = true) {
+    /// rings and around the ring. `subdivisions` inserts smoothly interpolated rings between each
+    /// pair of sections (1 keeps the authored sections only).
+    mutating func addLoft(sections inputSections: [LoftSection], segments: Int = 24, capStart: Bool = true, capEnd: Bool = true, subdivisions: Int = 1) {
+        let sections = refineLoftSections(inputSections, subdivisions: subdivisions)
         guard sections.count >= 2 else { return }
         let segs = max(3, segments)
         let n = sections.count
@@ -211,8 +380,10 @@ public extension GeometryBuilder {
     /// Surface of revolution around an axis. The profile is (radius, axial offset) relative to
     /// `center`, traversed from the low end of the axis to the high end so a closed solid outline
     /// (centre -> outer wall -> top centre) gets outward normals. A profile point with radius 0
-    /// closes the surface at that end. Bends sharper than 60 degrees stay crisp.
-    mutating func addLathe(center: Vec3, profile: [LathePoint], segments: Int = 24, axis: CylinderAxis = .y) {
+    /// closes the surface at that end. Bends sharper than 60 degrees stay crisp. `profileSubdivisions`
+    /// inserts smoothly interpolated profile points along gentle bends for a dense, smooth surface.
+    mutating func addLathe(center: Vec3, profile inputProfile: [LathePoint], segments: Int = 24, axis: CylinderAxis = .y, profileSubdivisions: Int = 1) {
+        let profile = refineLatheProfile(inputProfile, subdivisions: profileSubdivisions)
         guard profile.count >= 2 else { return }
         let segs = max(3, segments)
         func pos(_ r: Float, _ t: Float, _ angle: Float) -> Vec3 {
@@ -366,8 +537,10 @@ public extension GeometryBuilder {
     }
 
     /// Swept tube along a polyline with a round cross-section: pipes, roll bars, cables, hoses.
-    /// `radius` is constant; both ends are capped with flat discs.
-    mutating func addTube(points: [Vec3], radius: Float, segments: Int = 12, caps: Bool = true) {
+    /// `radius` is constant; both ends are capped with flat discs. `pathSubdivisions` resamples a
+    /// bent path with a smooth spline and inserts many intermediate rings.
+    mutating func addTube(points inputPoints: [Vec3], radius: Float, segments: Int = 12, caps: Bool = true, pathSubdivisions: Int = 1) {
+        let points = refineTubePath(inputPoints, subdivisions: pathSubdivisions)
         guard points.count >= 2 else { return }
         let segs = max(3, segments)
         let r = max(radius, 0.0001)

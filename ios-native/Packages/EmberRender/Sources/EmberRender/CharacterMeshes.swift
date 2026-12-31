@@ -36,13 +36,23 @@ enum CharacterMeshBuilder {
     private static func verticalLoft(_ g: inout GeometryBuilder, _ sections: [LoftSection], segments: Int = 20) {
         let secs = sections.map { LoftSection(x: $0.x, y: -$0.z, z: $0.y, halfWidth: $0.halfWidth, halfHeight: $0.halfHeight, exponent: $0.exponent) }
         var loft = GeometryBuilder()
-        loft.addLoft(sections: secs, segments: segments)
+        loft.addLoft(sections: secs, segments: segments * 2, subdivisions: 4)
         g.append(loft.mesh, transform: Mat4.rotationX(-Float.pi * 0.5))
     }
 
-    /// Rounded box shorthand.
+    /// Rounded box shorthand, tessellated at 2x the base fillet and face counts.
     private static func rounded(_ g: inout GeometryBuilder, center: Vec3, size: Vec3, radius: Float, fillet: Int = 2, face: Int = 1) {
-        g.addRoundedBox(center: center, size: size, radius: radius, filletSegments: fillet, faceSegments: face)
+        g.addRoundedBox(center: center, size: size, radius: radius, filletSegments: fillet * 2, faceSegments: face * 2)
+    }
+
+    /// High-poly ellipsoid shorthand: doubles both angular resolutions.
+    private static func highPolyEllipsoid(_ g: inout GeometryBuilder, center: Vec3, radii: Vec3, segments: Int = 16, rings: Int = 8) {
+        g.addEllipsoid(center: center, radii: radii, segments: segments * 2, rings: rings * 2)
+    }
+
+    /// High-poly lathe shorthand: doubles the radial resolution and smoothly subdivides the profile.
+    private static func smoothLathe(_ g: inout GeometryBuilder, center: Vec3, profile: [LathePoint], segments: Int = 20, axis: CylinderAxis = .y) {
+        g.addLathe(center: center, profile: profile, segments: segments * 2, axis: axis, profileSubdivisions: 5)
     }
 
     static func build(body: CharacterBody, part: RigPart, layer: RigLayer, device: MTLDevice) -> StaticMesh? {
@@ -73,13 +83,13 @@ enum CharacterMeshBuilder {
             ]
             verticalLoft(&g, secs, segments: 24)
             // Rounded upper chest / shoulder line.
-            g.addEllipsoid(center: Vec3(0, torsoLen * 0.86, 0), radii: Vec3(shoulders * 0.49, torsoLen * 0.13, chest * 0.5), segments: 20, rings: 10)
+            highPolyEllipsoid(&g, center: Vec3(0, torsoLen * 0.86, 0), radii: Vec3(shoulders * 0.49, torsoLen * 0.13, chest * 0.5), segments: 20, rings: 10)
             if body.female {
                 // Subtle bust shaping.
-                g.addEllipsoid(center: Vec3(0, torsoLen * 0.66, chest * 0.30), radii: Vec3(waist * 0.42, torsoLen * 0.12, chest * 0.26), segments: 16, rings: 8)
+                highPolyEllipsoid(&g, center: Vec3(0, torsoLen * 0.66, chest * 0.30), radii: Vec3(waist * 0.42, torsoLen * 0.12, chest * 0.26), segments: 16, rings: 8)
             }
             // Neck base (collar), lathed as a smooth band.
-            g.addLathe(center: Vec3(0, 0, 0), profile: [
+            smoothLathe(&g, center: Vec3(0, 0, 0), profile: [
                 LathePoint(shoulders * 0.215, torsoLen * 0.975),
                 LathePoint(shoulders * 0.205, torsoLen * 1.0),
                 LathePoint(shoulders * 0.16, torsoLen * 1.045),
@@ -125,7 +135,7 @@ enum CharacterMeshBuilder {
             // Neck: a smooth capsule from the collar into the jaw.
             let nr = 0.052 * bulk * scale
             let neckCap = max(neck * 1.05 - 2 * nr, 0.01)
-            g.addCapsule(center: Vec3(0, neck * 0.45, 0), radius: nr, height: neckCap, segments: 20, capRings: 5, axis: .y)
+            g.addCapsule(center: Vec3(0, neck * 0.45, 0), radius: nr, height: neckCap, segments: 48, capRings: 14, axis: .y)
             // Jaw and skull: a smooth loft (narrow chin, full cheeks, tapering crown).
             let secs: [LoftSection] = [
                 LoftSection(y: neck, halfWidth: headW * 0.32, halfHeight: headW * 0.34, exponent: 2.6),
@@ -138,12 +148,12 @@ enum CharacterMeshBuilder {
             ]
             verticalLoft(&g, secs, segments: 24)
             // Rounded cranium.
-            g.addEllipsoid(center: Vec3(0, neck + headH * 0.72, -0.008), radii: Vec3(headW * 0.50, headH * 0.34, headW * 0.52), segments: 24, rings: 12)
+            highPolyEllipsoid(&g, center: Vec3(0, neck + headH * 0.72, -0.008), radii: Vec3(headW * 0.50, headH * 0.34, headW * 0.52), segments: 24, rings: 12)
             // Chin, nose, ears and brow.
             rounded(&g, center: Vec3(0, neck + headH * 0.08, headW * 0.40), size: Vec3(headW * 0.40, headH * 0.16, headW * 0.12), radius: 0.025)
             rounded(&g, center: Vec3(0, neck + headH * 0.46, headW * 0.53), size: Vec3(0.036, headH * 0.20, headW * 0.16), radius: 0.016)
             for sx in [-1.0, 1.0] as [Float] {
-                g.addEllipsoid(center: Vec3(sx * headW * 0.50, neck + headH * 0.50, 0), radii: Vec3(0.022, 0.042, 0.030), segments: 12, rings: 6)
+                highPolyEllipsoid(&g, center: Vec3(sx * headW * 0.50, neck + headH * 0.50, 0), radii: Vec3(0.022, 0.042, 0.030), segments: 12, rings: 6)
             }
             rounded(&g, center: Vec3(0, neck + headH * 0.63, headW * 0.45), size: Vec3(headW * 0.88, headH * 0.06, headW * 0.10), radius: 0.015)
             if body.glasses {
@@ -156,7 +166,7 @@ enum CharacterMeshBuilder {
         case (.head, .eyes):
             for sx in [-1.0, 1.0] as [Float] {
                 // Eyeball (a flattened ellipsoid) and eyebrow.
-                g.addEllipsoid(center: Vec3(sx * headW * 0.21, neck + headH * 0.578, headW * 0.48), radii: Vec3(0.024, headH * 0.0125, 0.014), segments: 12, rings: 6)
+                highPolyEllipsoid(&g, center: Vec3(sx * headW * 0.21, neck + headH * 0.578, headW * 0.48), radii: Vec3(0.024, headH * 0.0125, 0.014), segments: 12, rings: 6)
                 rounded(&g, center: Vec3(sx * headW * 0.21, neck + headH * 0.625, headW * 0.47), size: Vec3(0.066, headH * 0.022, 0.02), radius: 0.008)
             }
             if body.glasses {
@@ -228,14 +238,14 @@ enum CharacterMeshBuilder {
                         LoftSection(y: top + headH * 0.07, z: -headW * 0.02, halfWidth: headW * 0.26, halfHeight: headW * 0.27, exponent: 2.4),
                     ]
                     verticalLoft(&g, cap, segments: 24)
-                    g.addEllipsoid(center: Vec3(0, top + headH * 0.02, -headW * 0.56), radii: Vec3(headW * 0.30, headH * 0.26, headW * 0.30), segments: 16, rings: 8)
+                    highPolyEllipsoid(&g, center: Vec3(0, top + headH * 0.02, -headW * 0.56), radii: Vec3(headW * 0.30, headH * 0.26, headW * 0.30), segments: 16, rings: 8)
                     rounded(&g, center: Vec3(0, top - headH * 0.41, -headW * 0.46), size: Vec3(headW * 0.96, headH * 0.42, headW * 0.20), radius: 0.03)
                 }
             case .curly:
                 if layer == .hair {
-                    g.addEllipsoid(center: Vec3(0, top - headH * 0.02, -headW * 0.04), radii: Vec3(headW * 0.66, headH * 0.44, headW * 0.68), segments: 20, rings: 10)
-                    g.addEllipsoid(center: Vec3(-headW * 0.42, top - headH * 0.26, -headW * 0.10), radii: Vec3(headW * 0.34, headH * 0.32, headW * 0.46), segments: 14, rings: 7)
-                    g.addEllipsoid(center: Vec3(headW * 0.42, top - headH * 0.26, -headW * 0.10), radii: Vec3(headW * 0.34, headH * 0.32, headW * 0.46), segments: 14, rings: 7)
+                    highPolyEllipsoid(&g, center: Vec3(0, top - headH * 0.02, -headW * 0.04), radii: Vec3(headW * 0.66, headH * 0.44, headW * 0.68), segments: 20, rings: 10)
+                    highPolyEllipsoid(&g, center: Vec3(-headW * 0.42, top - headH * 0.26, -headW * 0.10), radii: Vec3(headW * 0.34, headH * 0.32, headW * 0.46), segments: 14, rings: 7)
+                    highPolyEllipsoid(&g, center: Vec3(headW * 0.42, top - headH * 0.26, -headW * 0.10), radii: Vec3(headW * 0.34, headH * 0.32, headW * 0.46), segments: 14, rings: 7)
                 }
             case .cap:
                 if layer == .hairSide {
@@ -250,13 +260,13 @@ enum CharacterMeshBuilder {
             let top = neck + headH
             if body.hairStyle == .cap {
                 // Baseball cap: smooth dome and a rounded forward brim.
-                g.addEllipsoid(center: Vec3(0, top - headH * 0.10, -0.01), radii: Vec3(headW * 0.57, headH * 0.36, headW * 0.59), segments: 20, rings: 10)
+                highPolyEllipsoid(&g, center: Vec3(0, top - headH * 0.10, -0.01), radii: Vec3(headW * 0.57, headH * 0.36, headW * 0.59), segments: 20, rings: 10)
                 rounded(&g, center: Vec3(0, top - headH * 0.23, headW * 0.62), size: Vec3(headW * 0.92, headH * 0.07, headW * 0.62), radius: 0.02, fillet: 2, face: 2)
                 rounded(&g, center: Vec3(0, top - headH * 0.245, headW * 0.60), size: Vec3(headW * 0.80, headH * 0.05, headW * 0.50), radius: 0.018)
             } else if body.hairStyle == .hardhat {
-                g.addEllipsoid(center: Vec3(0, top - headH * 0.08, 0), radii: Vec3(headW * 0.62, headH * 0.38, headW * 0.64), segments: 20, rings: 10)
+                highPolyEllipsoid(&g, center: Vec3(0, top - headH * 0.08, 0), radii: Vec3(headW * 0.62, headH * 0.38, headW * 0.64), segments: 20, rings: 10)
                 // Lathed brim around the dome and a rounded ridge along the top.
-                g.addLathe(center: Vec3(0, 0, headW * 0.06), profile: [
+                smoothLathe(&g, center: Vec3(0, 0, headW * 0.06), profile: [
                     LathePoint(headW * 0.62, top - headH * 0.27),
                     LathePoint(headW * 0.80, top - headH * 0.265),
                     LathePoint(headW * 0.82, top - headH * 0.245),
@@ -280,7 +290,7 @@ enum CharacterMeshBuilder {
             ]
             verticalLoft(&g, secs, segments: 20)
             // Shoulder cap.
-            g.addEllipsoid(center: Vec3(0, 0.0, 0), radii: Vec3(t * 0.60, t * 0.60, t * 0.64), segments: 16, rings: 8)
+            highPolyEllipsoid(&g, center: Vec3(0, 0.0, 0), radii: Vec3(t * 0.60, t * 0.60, t * 0.64), segments: 16, rings: 8)
         case (.forearmL, .top), (.forearmR, .top):
             let len = body.forearmLength
             let t = 0.090 * scale * bulk
@@ -292,12 +302,12 @@ enum CharacterMeshBuilder {
                 LoftSection(y: 0.03, halfWidth: t * 0.40, halfHeight: t * 0.42, exponent: 2.6),
             ]
             verticalLoft(&g, secs, segments: 20)
-            g.addEllipsoid(center: Vec3(0, 0, 0), radii: Vec3(t * 0.48, t * 0.48, t * 0.52), segments: 14, rings: 7)
+            highPolyEllipsoid(&g, center: Vec3(0, 0, 0), radii: Vec3(t * 0.48, t * 0.48, t * 0.52), segments: 14, rings: 7)
         case (.forearmL, .accent), (.forearmR, .accent):
             let len = body.forearmLength
             let t = 0.094 * scale * bulk
             // Lathed cuff with rolled edges.
-            g.addLathe(center: Vec3(0, 0, 0), profile: [
+            smoothLathe(&g, center: Vec3(0, 0, 0), profile: [
                 LathePoint(t * 0.38, -len * 0.92),
                 LathePoint(t * 0.45, -len * 0.925),
                 LathePoint(t * 0.47, -len * 0.90),
@@ -314,9 +324,9 @@ enum CharacterMeshBuilder {
                 LoftSection(y: -len * 0.88, halfWidth: 0.036, halfHeight: 0.034, exponent: 2.6),
             ]
             verticalLoft(&g, wrist, segments: 20)
-            g.addEllipsoid(center: Vec3(0, -len - handLen * 0.32, 0.005), radii: Vec3(0.040, handLen * 0.42, 0.026), segments: 16, rings: 8)
+            highPolyEllipsoid(&g, center: Vec3(0, -len - handLen * 0.32, 0.005), radii: Vec3(0.040, handLen * 0.42, 0.026), segments: 16, rings: 8)
             rounded(&g, center: Vec3(0, -len - handLen * 0.74, 0.005), size: Vec3(0.078, handLen * 0.44, 0.036), radius: 0.015)
-            g.addCapsule(center: Vec3(0.048, -len - handLen * 0.44, 0.03), radius: 0.014, height: max(handLen * 0.40 - 0.028, 0.005), segments: 12, capRings: 4)
+            g.addCapsule(center: Vec3(0.048, -len - handLen * 0.44, 0.03), radius: 0.014, height: max(handLen * 0.40 - 0.028, 0.005), segments: 28, capRings: 12)
 
         // MARK: Legs
         case (.thighL, .pants), (.thighR, .pants):
@@ -331,7 +341,7 @@ enum CharacterMeshBuilder {
                 LoftSection(y: 0.06, halfWidth: topW * 0.50, halfHeight: topD * 0.50, exponent: 2.8),
             ]
             verticalLoft(&g, secs, segments: 20)
-            g.addEllipsoid(center: Vec3(0, 0.01, 0), radii: Vec3(topW * 0.52, topD * 0.40, topD * 0.52), segments: 16, rings: 8)
+            highPolyEllipsoid(&g, center: Vec3(0, 0.01, 0), radii: Vec3(topW * 0.52, topD * 0.40, topD * 0.52), segments: 16, rings: 8)
         case (.shinL, .pants), (.shinR, .pants):
             let len = body.shinLength
             let k = 0.094 * scale * bulk
@@ -343,7 +353,7 @@ enum CharacterMeshBuilder {
                 LoftSection(y: 0.04, halfWidth: k * 0.68, halfHeight: k * 0.73, exponent: 2.8),
             ]
             verticalLoft(&g, secs, segments: 20)
-            g.addEllipsoid(center: Vec3(0, 0.0, 0), radii: Vec3(k * 0.78, k * 0.60, k * 0.82), segments: 16, rings: 8)
+            highPolyEllipsoid(&g, center: Vec3(0, 0.0, 0), radii: Vec3(k * 0.78, k * 0.60, k * 0.82), segments: 16, rings: 8)
         case (.footL, .shoes), (.footR, .shoes):
             // Shoe: rounded sole, lofted upper, ellipsoid toe cap, heel counter and ankle collar.
             let footLen = 0.255 * scale
@@ -355,7 +365,7 @@ enum CharacterMeshBuilder {
                 LoftSection(y: 0.075, z: -0.015, halfWidth: 0.046 * scale, halfHeight: footLen * 0.16, exponent: 2.8),
             ]
             verticalLoft(&g, upper, segments: 22)
-            g.addEllipsoid(center: Vec3(0, -0.012, footLen * 0.56), radii: Vec3(0.041 * scale, 0.040, footLen * 0.22), segments: 16, rings: 8)
+            highPolyEllipsoid(&g, center: Vec3(0, -0.012, footLen * 0.56), radii: Vec3(0.041 * scale, 0.040, footLen * 0.22), segments: 16, rings: 8)
             rounded(&g, center: Vec3(0, 0.036, -0.045), size: Vec3(0.098 * scale, 0.085, 0.09), radius: 0.028)
         default:
             return nil

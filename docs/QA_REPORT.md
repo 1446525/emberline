@@ -37,7 +37,7 @@ Verification on this build:
 
 ## 1. Static checks, unit tests and iOS builds
 
-Unit tests (`test/core.test.ts`): world size 8 km × 8 km, region classification, harbor water/block rules, Lake Sable + Sable Bridge deck, piers and tunnel height, connected road graph across all regions, bridge lane geometry, special sites sitting on lots, game data sanity, mission data (9 missions, linear story chain, Vanta yard coordinates, weapons), and a Node-side mission lifecycle test (gating, courier delivery + $280 reward, homecoming timeout failure).
+Unit tests (`test/core.test.ts`): world size 14 km × 14 km, region classification, harbor water/block rules, Lake Sable + Sable Bridge deck, piers and tunnel height, connected road graph across all regions, bridge lane geometry, special sites sitting on lots, city district coverage including the three new quarters, game data sanity, mission data (9 missions, linear story chain, Vanta yard coordinates, weapons), and a Node-side mission lifecycle test (gating, courier delivery + $280 reward, homecoming timeout failure).
 
 Info.plist validation (`plistlib.load`), app icon generation (`python3 scripts/make-icon.py`, 1024×1024 RGB PNG, no alpha) and iOS staging (`npm run build:ios`) pass.
 

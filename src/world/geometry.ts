@@ -94,6 +94,195 @@ export function icoC(r: number, detail: number, x: number, y: number, z: number,
   return g;
 }
 
+// ---------------------------------------------------------------------------
+// High-poly smooth primitives for hero assets (vehicles, characters, props)
+// ---------------------------------------------------------------------------
+
+/** Rounded box with smooth fillets, centred at the origin. `fillet` steps every corner arc and
+ *  `face` steps the flat faces; every face is tessellated at that resolution. */
+export function roundedBoxGeo(w: number, h: number, d: number, radius = 0.05, fillet = 3, face = 2): THREE.BufferGeometry {
+  const hx = Math.max(w * 0.5, 0.0005), hy = Math.max(h * 0.5, 0.0005), hz = Math.max(d * 0.5, 0.0005);
+  const r = Math.min(Math.max(radius, 0), Math.min(hx, Math.min(hy, hz)) * 0.995);
+  if (r < 0.0005) return new THREE.BoxGeometry(w, h, d);
+  const es = Math.max(1, Math.floor(fillet)), fs = Math.max(1, Math.floor(face));
+  const axis = (half: number): number[] => {
+    const inner = half - r;
+    const out: number[] = [];
+    for (let i = 0; i <= es; i++) {
+      const a = (i / es) * Math.PI * 0.5;
+      out.push(-inner - r * Math.cos(a));
+    }
+    if (inner > 0.0001) {
+      for (let i = 1; i < fs; i++) out.push(-inner + (2 * inner * i) / fs);
+    }
+    for (let i = 0; i <= es; i++) {
+      const a = (i / es) * Math.PI * 0.5;
+      const x = inner + r * Math.sin(a);
+      if (i === 0 && inner <= 0.0001 && out.length > 0 && Math.abs(x - out[out.length - 1]) < 0.00001) continue;
+      out.push(x);
+    }
+    return out;
+  };
+  const xs = axis(hx), ys = axis(hy), zs = axis(hz);
+  const pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = [];
+  const rounded = (px: number, py: number, pz: number): number[] => {
+    const cx = Math.max(-(hx - r), Math.min(hx - r, px));
+    const cy = Math.max(-(hy - r), Math.min(hy - r, py));
+    const cz = Math.max(-(hz - r), Math.min(hz - r, pz));
+    let dx = px - cx, dy = py - cy, dz = pz - cz;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    dx /= len; dy /= len; dz /= len;
+    return [cx + dx * r, cy + dy * r, cz + dz * r, dx, dy, dz];
+  };
+  const addFace = (ua: number[], va: number[], map: (u: number, v: number) => [number, number, number]): void => {
+    const nu = ua.length, nv = va.length;
+    const base = pos.length / 3;
+    for (let j = 0; j < nv; j++) {
+      for (let i = 0; i < nu; i++) {
+        const p = map(ua[i], va[j]);
+        const q = rounded(p[0], p[1], p[2]);
+        pos.push(q[0], q[1], q[2]);
+        nor.push(q[3], q[4], q[5]);
+        uv.push(i / (nu - 1), j / (nv - 1));
+      }
+    }
+    for (let j = 0; j < nv - 1; j++) {
+      for (let i = 0; i < nu - 1; i++) {
+        const a = base + j * nu + i;
+        const b = a + 1;
+        const c = base + (j + 1) * nu + i + 1;
+        const e = base + (j + 1) * nu + i;
+        idx.push(a, b, c, a, c, e);
+      }
+    }
+  };
+  addFace(ys, zs, (u, v) => [hx, u, v]);
+  addFace(zs, ys, (u, v) => [-hx, v, u]);
+  addFace(zs, xs, (u, v) => [v, hy, u]);
+  addFace(xs, zs, (u, v) => [u, -hy, v]);
+  addFace(xs, ys, (u, v) => [u, v, hz]);
+  addFace(ys, xs, (u, v) => [v, u, -hz]);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
+
+/** Rounded box centred at (x, y, z) with the same rotation order as `boxC`. */
+export function rboxC(w: number, h: number, d: number, x: number, y: number, z: number,
+  ry = 0, rx = 0, rz = 0, radius?: number, fillet = 2, face = 2): THREE.BufferGeometry {
+  const auto = radius ?? Math.min(w, h, d) * 0.24;
+  const g = roundedBoxGeo(w, h, d, auto, fillet, face);
+  if (rx) g.rotateX(rx);
+  if (ry) g.rotateY(ry);
+  if (rz) g.rotateZ(rz);
+  g.translate(x, y, z);
+  return g;
+}
+
+/** High-poly lofted frustum: a tapered body with superellipse cross-sections, many rings and
+ *  `segments` points around each ring. Drop-in replacement for `frustumGeo` with the same
+ *  bottom/top footprint semantics and top offset. */
+export function loftFrustumGeo(wB: number, dB: number, wT: number, dT: number, h: number,
+  topOffsetX = 0, topOffsetZ = 0, segments = 96, rings = 8, exponent = 4.5): THREE.BufferGeometry {
+  const segs = Math.max(8, Math.floor(segments)), rgs = Math.max(2, Math.floor(rings));
+  const e = Math.max(1.2, exponent);
+  const ringPts: Array<Array<[number, number, number]>> = [];
+  for (let r = 0; r <= rgs; r++) {
+    const t = r / rgs;
+    const hw = (wB + (wT - wB) * t) * 0.5;
+    const hd = (dB + (dT - dB) * t) * 0.5;
+    const cx = topOffsetX * t, cz = topOffsetZ * t;
+    const row: Array<[number, number, number]> = [];
+    for (let k = 0; k < segs; k++) {
+      const th = (k / segs) * Math.PI * 2;
+      const ca = Math.cos(th), sa = Math.sin(th);
+      const px = cx + hw * (ca < 0 ? -1 : 1) * Math.pow(Math.abs(ca), 2 / e);
+      const pz = cz + hd * (sa < 0 ? -1 : 1) * Math.pow(Math.abs(sa), 2 / e);
+      row.push([px, t * h, pz]);
+    }
+    ringPts.push(row);
+  }
+  const pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = [];
+  const normalAt = (r: number, k: number): [number, number, number] => {
+    const row = ringPts[r];
+    const prevRow = ringPts[Math.max(r - 1, 0)], nextRow = ringPts[Math.min(r + 1, rgs)];
+    const up = nextRow[k], down = prevRow[k];
+    const nk = row[(k + 1) % segs], pk = row[(k - 1 + segs) % segs];
+    const dUp: [number, number, number] = [up[0] - down[0], up[1] - down[1], up[2] - down[2]];
+    const dTh: [number, number, number] = [nk[0] - pk[0], nk[1] - pk[1], nk[2] - pk[2]];
+    let nx = dUp[1] * dTh[2] - dUp[2] * dTh[1];
+    let ny = dUp[2] * dTh[0] - dUp[0] * dTh[2];
+    let nz = dUp[0] * dTh[1] - dUp[1] * dTh[0];
+    const l = Math.hypot(nx, ny, nz);
+    if (l < 1e-5) return [0, r === 0 ? -1 : 1, 0];
+    nx /= l; ny /= l; nz /= l;
+    return [nx, ny, nz];
+  };
+  for (let r = 0; r <= rgs; r++) {
+    for (let k = 0; k < segs; k++) {
+      const p = ringPts[r][k];
+      const n = normalAt(r, k);
+      pos.push(p[0], p[1], p[2]);
+      nor.push(n[0], n[1], n[2]);
+      uv.push(k / segs, r / rgs);
+    }
+  }
+  for (let r = 0; r < rgs; r++) {
+    for (let k = 0; k < segs; k++) {
+      const k1 = (k + 1) % segs;
+      const a = r * segs + k, b = r * segs + k1;
+      const c = (r + 1) * segs + k1, d = (r + 1) * segs + k;
+      idx.push(a, c, b, a, d, c);
+    }
+  }
+  const cap = (ringIndex: number, up: boolean): void => {
+    const row = ringPts[ringIndex];
+    let cx = 0, cy = 0, cz = 0;
+    for (const p of row) { cx += p[0]; cy += p[1]; cz += p[2]; }
+    cx /= segs; cy /= segs; cz /= segs;
+    const start = pos.length / 3;
+    const ny = up ? 1 : -1;
+    pos.push(cx, cy, cz); nor.push(0, ny, 0); uv.push(0.5, 0.5);
+    for (let k = 0; k < segs; k++) {
+      const p = row[k];
+      pos.push(p[0], p[1], p[2]); nor.push(0, ny, 0);
+      uv.push(0.5 + Math.cos((k / segs) * Math.PI * 2) * 0.5, 0.5 + Math.sin((k / segs) * Math.PI * 2) * 0.5);
+    }
+    for (let k = 0; k < segs; k++) {
+      const k1 = (k + 1) % segs;
+      if (up) idx.push(start, start + 1 + k1, start + 1 + k);
+      else idx.push(start, start + 1 + k, start + 1 + k1);
+    }
+  };
+  cap(rgs, true);
+  cap(0, false);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
+
+/** Lathed surface from a (radius, axial) outline. The axis can be X, Y or Z. */
+export function latheGeo(profile: Array<[number, number]>, segments = 48, axis: 'x' | 'y' | 'z' = 'y'): THREE.BufferGeometry {
+  const pts = profile.map((p) => new THREE.Vector2(Math.max(0, p[0]), p[1]));
+  const g = new THREE.LatheGeometry(pts, Math.max(3, Math.floor(segments)));
+  if (axis === 'x') g.rotateZ(-Math.PI / 2);
+  else if (axis === 'z') g.rotateX(Math.PI / 2);
+  return g;
+}
+
+/** High-poly torus around the X axis (wheels, rings). */
+export function torusGeo(radius: number, tube: number, ringSegments = 48, tubeSegments = 16): THREE.BufferGeometry {
+  const g = new THREE.TorusGeometry(radius, tube, Math.max(4, Math.floor(tubeSegments)), Math.max(8, Math.floor(ringSegments)));
+  g.rotateY(Math.PI / 2);
+  return g;
+}
+
 // A plane on the XZ ground plane with world-scaled UVs. Faces +Y.
 export function planeTop(w: number, d: number, x: number, y: number, z: number, uMeters = 4, vMeters = uMeters, ry = 0): THREE.BufferGeometry {
   const g = nonIndexed(new THREE.PlaneGeometry(w, d, 1, 1));
@@ -342,7 +531,10 @@ export class GeoBucket {
   }
 
   addMat(mat: THREE.Material, geom: THREE.BufferGeometry): void {
-    this.ownMats.push({ mat, list: [geom] });
+    // Group geometries that share a material so identical emissive/plaque pieces merge into one mesh.
+    const existing = this.ownMats.find((o) => o.mat === mat);
+    if (existing) existing.list.push(geom);
+    else this.ownMats.push({ mat, list: [geom] });
   }
 
   addExtra(spec: ExtraMeshSpec): void {
@@ -373,6 +565,7 @@ export class GeoBucket {
       const merged = mergeGeoms(o.list);
       if (!merged) continue;
       const mesh = new THREE.Mesh(merged, o.mat);
+      mesh.name = o.mat.name || 'own_mat';
       mesh.castShadow = opts.castShadow;
       mesh.receiveShadow = opts.receiveShadow;
       mesh.matrixAutoUpdate = false;

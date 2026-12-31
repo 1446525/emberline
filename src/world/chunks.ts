@@ -8,6 +8,7 @@ import type { GameMaterials } from './materials';
 import type { AABB, CollisionWorld } from './collision';
 import { buildCityChunk } from './city';
 import { buildWildChunk } from './wild';
+import type { ShopSite } from './shops';
 
 export interface Chunk {
   cx: number;
@@ -19,6 +20,7 @@ export interface Chunk {
   highActive: boolean;
   colliders: AABB[];
   lamps: LampSpawn[];
+  shops: ShopSite[];
   buildMs: number;
 }
 
@@ -42,6 +44,7 @@ export class ChunkManager {
   readonly lamps: LampSpawn[] = [];
   stats: ChunkStats = { loaded: 0, high: 0, pending: 0, lastBuildMs: 0, totalBuilds: 0, averageBuildMs: 0 };
   onChunkBuilt: ((chunk: Chunk) => void) | null = null;
+  onChunkUnloaded: ((chunk: Chunk) => void) | null = null;
 
   private queue: Array<{ cx: number; cz: number; d: number }> = [];
   private lastPx = 1e9;
@@ -71,6 +74,7 @@ export class ChunkManager {
     const t0 = performance.now();
     let colliders: AABB[] = [];
     let lamps: LampSpawn[] = [];
+    let shops: ShopSite[] = [];
     let lowGroup: THREE.Group;
     let highGroup: THREE.Group | null = null;
 
@@ -78,6 +82,7 @@ export class ChunkManager {
       const lowCtx = new ChunkBuildContext(cx, cz, this.mats, false);
       lowCtx.collectColliders = true;
       lowCtx.collectLamps = true;
+      lowCtx.collectShops = true;
       lowCtx.signsUsed = 0;
       buildCityChunk(lowCtx, 'low');
       buildWildChunk(lowCtx, 'low');
@@ -85,6 +90,7 @@ export class ChunkManager {
       lowGroup.matrixAutoUpdate = false;
       colliders = lowCtx.colliders;
       lamps = lowCtx.lamps;
+      shops = lowCtx.shops;
     } else {
       lowGroup = new THREE.Group();
       lowGroup.name = `low_${key}`;
@@ -93,6 +99,7 @@ export class ChunkManager {
     const highCtx = new ChunkBuildContext(cx, cz, this.mats, true);
     highCtx.collectColliders = false;
     highCtx.collectLamps = false;
+    highCtx.collectShops = false;
     highCtx.signsUsed = 0;
     buildCityChunk(highCtx, 'high');
     buildWildChunk(highCtx, 'high');
@@ -109,7 +116,7 @@ export class ChunkManager {
     root.matrixAutoUpdate = false;
     this.parent.add(root);
 
-    const chunk: Chunk = { cx, cz, key, root, lowGroup, highGroup, highActive: false, colliders, lamps, buildMs: performance.now() - t0 };
+    const chunk: Chunk = { cx, cz, key, root, lowGroup, highGroup, highActive: false, colliders, lamps, shops, buildMs: performance.now() - t0 };
     this.chunks.set(key, chunk);
     if (colliders.length) this.collision.addMany(colliders);
     for (const l of lamps) this.lamps.push(l);
@@ -122,6 +129,7 @@ export class ChunkManager {
   }
 
   private unloadChunk(chunk: Chunk): void {
+    this.onChunkUnloaded?.(chunk);
     if (chunk.colliders.length) this.collision.removeMany(chunk.colliders);
     for (const l of chunk.lamps) {
       const i = this.lamps.indexOf(l);

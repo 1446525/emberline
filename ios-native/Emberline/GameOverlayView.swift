@@ -3,7 +3,7 @@ import SwiftUI
 import EmberGame
 
 /// Root overlay: title screen with the PS5 control legend, in-game HUD + touch controls,
-/// pause panel and the settings panel (sensitivity sliders, invert-Y, vibration).
+/// pause panel and the settings panel (graphics presets plus controls, sensitivity and switches).
 struct GameOverlayView: View {
     @ObservedObject var hud: HudModel
     let engine: GameEngine
@@ -350,7 +350,7 @@ private struct PauseView: View {
                     Button {
                         showSettings.toggle()
                     } label: {
-                        Text(showSettings ? "HIDE SETTINGS" : "CONTROLS & SENSITIVITY")
+                        Text(showSettings ? "HIDE SETTINGS" : "SETTINGS")
                             .font(.system(size: 13, weight: .heavy, design: .rounded))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 20)
@@ -400,17 +400,20 @@ private struct SettingsSheet: View {
     }
 }
 
-/// Sensitivity sliders and toggles, bound directly to the persisted settings.
+/// Graphics and control options, bound directly to the persisted settings.
 private struct SettingsPanel: View {
     @ObservedObject var hud: HudModel
 
     var body: some View {
         ScrollView {
         VStack(alignment: .leading, spacing: 10) {
-            Text("CONTROLS & SENSITIVITY")
+            NeuralSettingsSection(model: hud.neural)
+
+            Text("CONTROLS")
                 .font(.system(size: 13, weight: .heavy, design: .rounded))
                 .kerning(2)
                 .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
+                .padding(.top, 8)
 
             slider("Look sensitivity (camera / touch pad)", value: Binding(
                 get: { Double(hud.settings.lookSensitivity) },
@@ -462,13 +465,10 @@ private struct SettingsPanel: View {
             }
             .toggleStyle(SwitchToggleStyle(tint: Color(red: 1.0, green: 0.54, blue: 0.16)))
 
-            NeuralSettingsSection(model: hud.neural)
-                .padding(.top, 6)
-
             Button {
                 hud.resetSettings()
             } label: {
-                Text("RESET TO DEFAULTS")
+                Text("RESET CONTROLS TO DEFAULTS")
                     .font(.system(size: 11, weight: .heavy, design: .rounded))
                     .kerning(1)
                     .foregroundStyle(.white.opacity(0.85))
@@ -504,112 +504,151 @@ private struct SettingsPanel: View {
 }
 
 
-/// Neural graphics settings: every control is bound to the persisted settings and drives the
-/// real pipeline (see NeuralRenderingEngine / Renderer).
+/// Graphics settings. The main screen shows only the preset choice and the switches most players
+/// need; the technical options live under "Advanced graphics" with plain-language labels. Every
+/// control is bound to the persisted settings and drives the real pipeline (see
+/// NeuralRenderingEngine / Renderer).
 private struct NeuralSettingsSection: View {
     @ObservedObject var model: NeuralGraphicsModel
+    @State private var showAdvanced = false
     private let accent = Color(red: 1.0, green: 0.54, blue: 0.16)
+    private let dark = Color(red: 0.08, green: 0.06, blue: 0.05)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("NEURAL GRAPHICS")
+            Text("GRAPHICS")
                 .font(.system(size: 13, weight: .heavy, design: .rounded))
                 .kerning(2)
                 .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.26))
 
-            // Presets
-            HStack(spacing: 6) {
+            // Presets, two per row so every label fits on a phone screen.
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                 ForEach(GraphicsPreset.allCases) { p in
-                    Button {
-                        model.setPreset(p)
-                    } label: {
-                        Text(p.title)
-                            .font(.system(size: 11, weight: .heavy, design: .rounded))
-                            .foregroundStyle(model.settings.preset == p ? Color(red: 0.08, green: 0.06, blue: 0.05) : .white)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(Capsule().fill(model.settings.preset == p ? accent : Color.white.opacity(0.12)))
-                    }
-                    .buttonStyle(.plain)
+                    presetButton(p)
                 }
             }
 
-            Text("RENDERING QUALITY")
-                .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
-                .foregroundStyle(.white.opacity(0.6))
+            hint(presetSummary)
 
-            sliderRow("Internal render scale", value: Binding(
+            if isCustomized {
+                hint("Custom tuning is on. Pick a preset to reset the main quality levels.")
+            }
+
+            toggle("Smooth motion (extra frames)", frameGenEnabled)
+            if frameGenEnabled.wrappedValue {
+                hint("Adds frames between real ones so movement looks smoother.")
+                HStack(spacing: 6) {
+                    amountButton("Light", 25)
+                    amountButton("Normal", 50)
+                    amountButton("High", 80)
+                }
+            }
+
+            toggle("Show performance stats", $model.settings.performanceOverlay)
+
+            Button {
+                showAdvanced.toggle()
+            } label: {
+                HStack {
+                    Text("ADVANCED GRAPHICS")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
+                        .foregroundStyle(.white.opacity(0.6))
+                    Spacer()
+                    Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showAdvanced {
+                advancedControls
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var advancedControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            resolutionControls
+            lightingControls
+            frameGenControls
+            performanceControls
+        }
+    }
+
+    @ViewBuilder
+    private var resolutionControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            groupTitle("RESOLUTION & SHARPNESS")
+
+            sliderRow("Render resolution", value: Binding(
                 get: { Double(model.settings.renderScale) },
                 set: { model.settings.renderScale = Float($0) }
             ), range: 0.5...1.0, format: "%.0f%%", scale: 100)
+            hint("Lower is faster, higher is sharper.")
 
-            toggle("Dynamic resolution", $model.settings.dynamicResolution)
-            toggle("Temporal upscaling", $model.settings.temporalUpscaling)
+            toggle("Upscale low-resolution frames", $model.settings.temporalUpscaling)
+            picker("Upscaling method", selection: $model.settings.upscaler, options: UpscalerChoice.allCases, title: { $0.title })
+            toggle("Neural sharpening", $model.settings.neuralDetailEnhancement)
+            toggle("Noise reduction", $model.settings.neuralDenoising)
+        }
+    }
 
-            picker("Upscaler", selection: $model.settings.upscaler, options: UpscalerChoice.allCases, title: { $0.title })
-            toggle("Neural detail enhancement (post-sharpen)", $model.settings.neuralDetailEnhancement)
-            toggle("Neural denoising", $model.settings.neuralDenoising)
-            toggle("Ray tracing (hardware, hybrid)", $model.settings.rayTracing)
+    @ViewBuilder
+    private var lightingControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            groupTitle("LIGHTING & EFFECTS")
 
-            sliderRow("Reflection quality", value: Binding(
+            toggle("Ray tracing", $model.settings.rayTracing)
+
+            sliderRow("Reflection detail", value: Binding(
                 get: { Double(model.settings.reflectionQuality) },
                 set: { model.settings.reflectionQuality = Float($0) }
             ), range: 0...1, format: "%.0f%%", scale: 100)
 
-            sliderRow("Shadow quality", value: Binding(
+            sliderRow("Shadow detail", value: Binding(
                 get: { Double(model.settings.shadowQuality) },
                 set: { model.settings.shadowQuality = Float($0) }
             ), range: 0...1, format: "%.0f%%", scale: 100)
 
-            toggle("Ambient occlusion", $model.settings.ambientOcclusion)
+            toggle("Ambient occlusion (contact shadows)", $model.settings.ambientOcclusion)
+        }
+    }
 
-            Text("FRAME GENERATION")
-                .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
-                .foregroundStyle(.white.opacity(0.6))
+    @ViewBuilder
+    private var frameGenControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            groupTitle("FRAME GENERATION")
 
-            toggle("Frame generation", $model.settings.frameGeneration)
-
-            sliderRow("Frame-generation intensity", value: Binding(
+            sliderRow("Amount", value: Binding(
                 get: { Double(model.settings.frameGenIntensity) },
                 set: { model.settings.frameGenIntensity = Int($0.rounded()) }
             ), range: 0...100, format: "%.0f%%")
 
-            picker("Frame-generation method", selection: $model.settings.frameGenMethod, options: FrameGenMethod.allCases, title: { $0.title })
-            picker("Frame-generation quality", selection: $model.settings.frameGenQuality, options: NeuralGraphicsQuality.allCases, title: { $0.title })
+            picker("Method", selection: $model.settings.frameGenMethod, options: FrameGenMethod.allCases, title: { $0.title })
+            picker("Quality", selection: $model.settings.frameGenQuality, options: NeuralGraphicsQuality.allCases, title: { $0.title })
             toggle("Motion-aware interpolation", $model.settings.motionAwareInterpolation)
             toggle("Artifact correction", $model.settings.artifactCorrection)
+        }
+    }
 
-            Text("PERFORMANCE")
-                .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
-                .foregroundStyle(.white.opacity(0.6))
+    @ViewBuilder
+    private var performanceControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            groupTitle("PERFORMANCE")
 
-            sliderRow("Max FPS", value: Binding(
-                get: { Double(model.settings.maxFPS) },
-                set: { model.settings.maxFPS = Int($0.rounded()) }
-            ), range: Double(NeuralGraphicsSettings.minFPS)...Double(NeuralGraphicsSettings.maxAllowedFPS), format: "%.0f FPS")
-
-            HStack(spacing: 6) {
-                ForEach([60, 120, 240, 1000, 10000], id: \.self) { cap in
-                    Button {
-                        model.settings.maxFPS = cap
-                    } label: {
-                        Text(cap == 10000 ? "10K" : "\(cap)")
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .foregroundStyle(model.settings.maxFPS == cap ? Color(red: 0.08, green: 0.06, blue: 0.05) : .white)
-                            .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Capsule().fill(model.settings.maxFPS == cap ? accent : Color.white.opacity(0.12)))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            toggle("Performance overlay", $model.settings.performanceOverlay)
-            toggle("Automatic quality adjustment", $model.settings.automaticQuality)
-            toggle("Thermal-aware rendering", $model.settings.thermalAware)
+            toggle("Adjust quality automatically", adaptiveQuality)
+            hint("Lowers resolution when the frame rate drops.")
+            toggle("Cool down when the phone gets hot", $model.settings.thermalAware)
 
             if model.capabilities.supportsRayTracing == false || !model.capabilities.metalFXTemporal {
                 Text(capabilityNotes)
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(.white.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Button {
@@ -625,13 +664,103 @@ private struct NeuralSettingsSection: View {
         }
     }
 
+    private var presetSummary: String {
+        switch model.settings.preset {
+        case .performance: return "Fastest and coolest. Lower detail and fewer effects, best for battery life."
+        case .balanced: return "Smooth frame rate with good detail. Recommended for most phones."
+        case .quality: return "Sharper picture with more effects and detail."
+        case .maximum: return "Best picture and effects. Uses the most battery."
+        }
+    }
+
+    /// True when the detailed settings no longer match the chosen preset.
+    private var isCustomized: Bool {
+        var probe = model.settings
+        let base = probe.preset
+        probe.apply(base)
+        return probe != model.settings
+    }
+
+    /// Frame generation only works with a positive amount; turning it on keeps the stored amount.
+    private var frameGenEnabled: Binding<Bool> {
+        Binding(
+            get: { model.settings.frameGeneration && model.settings.frameGenIntensity > 0 },
+            set: { on in
+                model.settings.frameGeneration = on
+                if on && model.settings.frameGenIntensity <= 0 { model.settings.frameGenIntensity = 50 }
+            }
+        )
+    }
+
+    /// One switch for the two fields the engine combines (dynamic resolution needs automatic quality).
+    private var adaptiveQuality: Binding<Bool> {
+        Binding(
+            get: { model.settings.dynamicResolution && model.settings.automaticQuality },
+            set: { on in
+                model.settings.dynamicResolution = on
+                model.settings.automaticQuality = on
+            }
+        )
+    }
+
+    private var frameGenAmount: Int {
+        let v = model.settings.frameGenIntensity
+        if v <= 37 { return 25 }
+        if v <= 65 { return 50 }
+        return 80
+    }
+
+    private func presetButton(_ p: GraphicsPreset) -> some View {
+        let selected = !isCustomized && model.settings.preset == p
+        return Button {
+            model.setPreset(p)
+        } label: {
+            Text(p.title)
+                .font(.system(size: 12, weight: .heavy, design: .rounded))
+                .foregroundStyle(selected ? dark : Color.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(selected ? accent : Color.white.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func amountButton(_ title: String, _ value: Int) -> some View {
+        let selected = frameGenAmount == value
+        return Button {
+            model.settings.frameGenIntensity = value
+        } label: {
+            Text(title)
+                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                .foregroundStyle(selected ? dark : Color.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(selected ? accent : Color.white.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func groupTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
+            .foregroundStyle(.white.opacity(0.6))
+            .padding(.top, 4)
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .medium, design: .rounded))
+            .foregroundStyle(.white.opacity(0.62))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var capabilityNotes: String {
         var lines: [String] = []
         let c = model.capabilities
         lines.append("Device: \(c.deviceName) · GPU cores: \(c.gpuCores)")
         lines.append("Ray tracing: \(c.supportsRayTracing ? "supported" : "unsupported (SSR fallback)")")
-        lines.append("MetalFX temporal: \(c.metalFXTemporal ? "supported" : "unavailable (bilinear fallback)")")
-        lines.append("AI super-resolution: \(c.srStatus)")
+        lines.append("MetalFX upscaler: \(c.metalFXTemporal ? c.metalFXStatus : "unavailable (bilinear fallback)")")
+        lines.append("MetalFX frame interpolation: \(c.metalFXFrameInterpolator ? "supported" : "unavailable (RIFE fallback)")")
         lines.append("Frame generation: \(c.rifeStatus)")
         if let modelInfo = c.notes.last { lines.append(modelInfo) }
         return lines.joined(separator: "\n")

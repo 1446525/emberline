@@ -2,6 +2,7 @@
 // Each rig is built from a handful of boxes on joint pivots and animated procedurally.
 import * as THREE from 'three';
 import type { GameMaterials } from '../world/materials';
+import { roundedBoxGeo } from '../world/geometry';
 
 export interface Look {
   skin: string; shirt: string; pants: string; shoes: string; hair: string;
@@ -46,10 +47,12 @@ export function randomCivilianLook(rand: () => number): Look {
 }
 
 export type WeaponKind = 'none' | 'pistol' | 'smg' | 'shotgun';
-export type AnimMode = 'locomotion' | 'aim' | 'swim' | 'sit';
+export type AnimMode = 'locomotion' | 'aim' | 'swim' | 'sit' | 'work';
 
 function box(w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, z = 0): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  // High-poly rounded body part: the box is tessellated with smooth fillets on every edge.
+  const r = Math.min(w, h, d) * 0.34;
+  const m = new THREE.Mesh(roundedBoxGeo(w, h, d, r, 2, 2), mat);
   m.position.set(x, y, z);
   m.castShadow = true;
   m.receiveShadow = false;
@@ -80,9 +83,19 @@ export class HumanRig {
   private lying = false;
   private speed = 0;
   private female: boolean;
+  private readonly mats: GameMaterials;
+  private hairMeshes: THREE.Mesh[] = [];
+  private hatMeshes: THREE.Mesh[] = [];
+  private hairColor: string;
+  private hairStyle = 'short';
+  private jacketMeshes: THREE.Mesh[] = [];
+  private accentMeshes: THREE.Mesh[] = [];
+  private pantsMeshes: THREE.Mesh[] = [];
   readonly eyeHeight = 1.62;
 
   constructor(look: Look, mats: GameMaterials) {
+    this.mats = mats;
+    this.hairColor = look.hair;
     const skin = mats.get(look.skin);
     const shirt = mats.get(look.shirt);
     const jacket = look.jacket ? mats.get(look.jacket) : null;
@@ -101,9 +114,11 @@ export class HumanRig {
     this.torso.position.set(0, hipY, 0);
     const pelvis = box(0.36 * sw, 0.2, 0.23, pants, 0, 0.02, 0);
     this.body.add(pelvis);
+    this.pantsMeshes.push(pelvis);
     const chestMat = jacket ?? shirt;
     const chest = box(0.44 * sw, 0.56, 0.25, chestMat, 0, 0.36, 0);
     this.torso.add(chest);
+    this.jacketMeshes.push(chest);
     // Inner shirt V and accent stripe
     const inner = box(0.16 * sw, 0.4, 0.04, shirt, 0, 0.42, 0.125);
     this.torso.add(inner);
@@ -112,6 +127,7 @@ export class HumanRig {
       this.torso.add(stripe);
       const belt = box(0.4 * sw, 0.06, 0.25, accent, 0, 0.09, 0);
       this.torso.add(belt);
+      this.accentMeshes.push(stripe, belt);
     }
     if (look.vest) {
       const vest = box(0.37 * sw, 0.42, 0.05, mats.get(look.vest), 0, 0.38, 0.15);
@@ -122,6 +138,9 @@ export class HumanRig {
     // Shoulders
     const shoulders = box(0.52 * sw, 0.14, 0.24, chestMat, 0, 0.64, 0);
     this.torso.add(shoulders);
+    this.jacketMeshes.push(shoulders);
+    void hair;
+    void look.hat;
 
     // Head
     this.torso.add(this.head);
@@ -130,26 +149,13 @@ export class HumanRig {
     this.head.add(neck);
     const skull = box(0.235, 0.27, 0.25, skin, 0, 0.21, 0);
     this.head.add(skull);
-    const hairTop = box(0.255, 0.1, 0.27, hair, 0, 0.36, -0.01);
-    this.head.add(hairTop);
-    const hairBack = box(0.25, this.female ? 0.3 : 0.16, 0.07, hair, 0, this.female ? 0.17 : 0.25, -0.115);
-    this.head.add(hairBack);
-    if (this.female) {
-      const hairSide = box(0.055, 0.22, 0.2, hair, 0.12, 0.22, 0.0);
-      this.head.add(hairSide);
-      const hairSide2 = box(0.055, 0.22, 0.2, hair, -0.12, 0.22, 0.0);
-      this.head.add(hairSide2);
-    }
+    this.rebuildHair();
     // Eyes (tiny dark boxes) and brow
     const eyeMat = mats.get('fabric_black');
     this.head.add(box(0.035, 0.03, 0.02, eyeMat, 0.055, 0.235, 0.128));
     this.head.add(box(0.035, 0.03, 0.02, eyeMat, -0.055, 0.235, 0.128));
     this.head.add(box(0.06, 0.055, 0.05, skin, 0, 0.19, 0.135));
-    if (look.hat) {
-      const hatMat = mats.get(look.hat);
-      this.head.add(box(0.27, 0.09, 0.3, hatMat, 0, 0.4, 0.0));
-      this.head.add(box(0.22, 0.035, 0.12, hatMat, 0, 0.365, 0.19));
-    }
+    this.setHat(look.hat ?? null);
 
     // Arms
     const armX = 0.28 * sw;
@@ -159,14 +165,18 @@ export class HumanRig {
       this.torso.add(arm);
       const upper = box(0.125, 0.34, 0.14, chestMat, 0, -0.17, 0);
       arm.add(upper);
+      this.jacketMeshes.push(upper);
       arm.add(fore);
       fore.position.set(0, -0.34, 0);
       const lower = box(0.11, 0.32, 0.12, jacket ? chestMat : shirt, 0, -0.16, 0);
       fore.add(lower);
+      this.jacketMeshes.push(lower);
       const hand = box(0.095, 0.11, 0.1, skin, 0, -0.36, 0);
       fore.add(hand);
       // shoulder cap
-      arm.add(box(0.15, 0.12, 0.16, chestMat, 0, 0.01, 0));
+      const cap = box(0.15, 0.12, 0.16, chestMat, 0, 0.01, 0);
+      arm.add(cap);
+      this.jacketMeshes.push(cap);
     };
     makeArm(1, this.armL, this.foreL);
     makeArm(-1, this.armR, this.foreR);
@@ -206,10 +216,14 @@ export class HumanRig {
     const makeLeg = (side: 1 | -1, leg: THREE.Group, shin: THREE.Group) => {
       this.body.add(leg);
       leg.position.set(side * legX, 0.92, 0);
-      leg.add(box(0.165, 0.46, 0.19, pants, 0, -0.23, 0));
+      const thigh = box(0.165, 0.46, 0.19, pants, 0, -0.23, 0);
+      leg.add(thigh);
+      this.pantsMeshes.push(thigh);
       leg.add(shin);
       shin.position.set(0, -0.46, 0);
-      shin.add(box(0.145, 0.42, 0.16, pants, 0, -0.21, 0));
+      const calf = box(0.145, 0.42, 0.16, pants, 0, -0.21, 0);
+      shin.add(calf);
+      this.pantsMeshes.push(calf);
       shin.add(box(0.155, 0.1, 0.29, shoes, 0, -0.43, 0.055));
     };
     makeLeg(1, this.legL, this.shinL);
@@ -227,6 +241,88 @@ export class HumanRig {
   }
 
   get weapon(): WeaponKind { return this.activeWeapon; }
+
+  private clearHeadMeshes(list: THREE.Mesh[]): void {
+    for (const m of list) {
+      m.removeFromParent();
+      m.geometry.dispose();
+    }
+    list.length = 0;
+  }
+
+  private addHeadMesh(w: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number): THREE.Mesh {
+    const m = box(w, h, d, mat, x, y, z);
+    this.head.add(m);
+    return m;
+  }
+
+  private rebuildHair(): void {
+    this.clearHeadMeshes(this.hairMeshes);
+    if (this.hairStyle === 'bald') return;
+    const mat = this.mats.get(this.hairColor);
+    const add = (w: number, h: number, d: number, x: number, y: number, z: number): void => {
+      this.hairMeshes.push(this.addHeadMesh(w, h, d, mat, x, y, z));
+    };
+    if (this.hairStyle === 'buzz') {
+      add(0.25, 0.045, 0.265, 0, 0.355, -0.01);
+      add(0.24, 0.1, 0.06, 0, 0.27, -0.115);
+      return;
+    }
+    if (this.hairStyle === 'mohawk') {
+      add(0.09, 0.17, 0.28, 0, 0.39, -0.01);
+      add(0.24, 0.12, 0.055, 0, 0.27, -0.115);
+      return;
+    }
+    add(0.255, 0.1, 0.27, 0, 0.36, -0.01);
+    if (this.hairStyle === 'long') {
+      add(0.25, 0.4, 0.08, 0, 0.12, -0.115);
+      add(0.06, 0.3, 0.2, 0.125, 0.16, 0);
+      add(0.06, 0.3, 0.2, -0.125, 0.16, 0);
+      return;
+    }
+    if (this.hairStyle === 'bun') {
+      add(0.25, 0.16, 0.075, 0, 0.25, -0.115);
+      add(0.15, 0.15, 0.15, 0, 0.4, -0.17);
+      return;
+    }
+    add(0.25, this.female ? 0.3 : 0.16, 0.07, 0, this.female ? 0.17 : 0.25, -0.115);
+    if (this.female) {
+      add(0.055, 0.22, 0.2, 0.12, 0.22, 0);
+      add(0.055, 0.22, 0.2, -0.12, 0.22, 0);
+    }
+  }
+
+  /** Change the procedural hair style ('short', 'long', 'bun', 'mohawk', 'buzz', 'bald'). */
+  setHairstyle(style: string): void {
+    this.hairStyle = style;
+    this.rebuildHair();
+  }
+
+  setHairColor(colorKey: string): void {
+    this.hairColor = colorKey;
+    this.rebuildHair();
+  }
+
+  /** Put on a hat (material key) or remove it with null. */
+  setHat(matKey: string | null): void {
+    this.clearHeadMeshes(this.hatMeshes);
+    if (!matKey) return;
+    const mat = this.mats.get(matKey);
+    this.hatMeshes.push(this.addHeadMesh(0.27, 0.09, 0.3, mat, 0, 0.4, 0));
+    this.hatMeshes.push(this.addHeadMesh(0.22, 0.035, 0.12, mat, 0, 0.365, 0.19));
+  }
+
+  /** Recolour the jacket, accent trim and trousers of the rig. */
+  setOutfitColors(jacketKey: string, accentKey: string, pantsKey: string): void {
+    const jacketMat = this.mats.get(jacketKey);
+    for (const m of this.jacketMeshes) m.material = jacketMat;
+    if (this.accentMeshes.length) {
+      const accentMat = this.mats.get(accentKey);
+      for (const m of this.accentMeshes) m.material = accentMat;
+    }
+    const pantsMat = this.mats.get(pantsKey);
+    for (const m of this.pantsMeshes) m.material = pantsMat;
+  }
 
   triggerAttack(): void { this.attackT = 1; }
   triggerHurt(): void { this.hurtT = 1; }
@@ -272,6 +368,11 @@ export class HumanRig {
 
     if (this.mode === 'sit') {
       lL = -1.35; lR = -1.35; sL = 1.35; sR = 1.35; aL = -1.0; aR = -1.0; fL = -0.5; fR = -0.5;
+    } else if (this.mode === 'work') {
+      const t = performance.now() * 0.004;
+      aL = -0.95 + Math.sin(t) * 0.28; aR = -0.88 - Math.sin(t) * 0.28;
+      fL = -0.62; fR = -0.55;
+      torsoX = 0.14 + Math.sin(t * 0.5) * 0.03; headX = 0.16;
     } else if (this.mode === 'swim') {
       const t = performance.now() * 0.003;
       lL = Math.sin(t) * 0.5 - 0.3; lR = -Math.sin(t) * 0.5 - 0.3; sL = 0.4; sR = 0.4;

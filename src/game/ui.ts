@@ -5,6 +5,13 @@ import { DEFAULT_SETTINGS, GAME_VERSION, QUALITY_PRESETS, type QualityId, type S
 
 export type PanelName = 'pause' | 'map' | 'settings' | 'controls' | null;
 
+const QUALITY_NOTES: Record<QualityId, string> = {
+  low: 'Fastest. Simple visuals with fewer cars and people.',
+  medium: 'Lighter effects for smoother play on older devices.',
+  high: 'Full detail with shadows and bloom. Recommended.',
+  ultra: 'Best visuals with the highest resolution and ambient occlusion.',
+};
+
 export interface DialogOption { id: string; label: string; note?: string; disabled?: boolean; primary?: boolean }
 export interface DialogSpec { speaker: string; title?: string; text: string; options: DialogOption[]; accent?: string }
 
@@ -67,6 +74,7 @@ export class GameUI {
       <div class="hud-tl">
         <div class="minimap-wrap"><canvas class="minimap" width="340" height="340"></canvas></div>
         <div class="status-row"><span id="ui-loc">PORT CALIGO</span><span class="dot">•</span><span id="ui-clock">18:00</span><span class="dot">•</span><span id="ui-weather">Clear</span></div>
+        <div class="floor-chip hidden" id="ui-floor"></div>
         <div class="bars">
           <div class="bar hp"><i id="ui-hp"></i></div>
           <div class="bar ar"><i id="ui-ar"></i></div>
@@ -107,6 +115,7 @@ export class GameUI {
     this.els.loc = this.hud.querySelector('#ui-loc') as HTMLElement;
     this.els.clock = this.hud.querySelector('#ui-clock') as HTMLElement;
     this.els.weather = this.hud.querySelector('#ui-weather') as HTMLElement;
+    this.els.floor = this.hud.querySelector('#ui-floor') as HTMLElement;
     this.els.hp = this.hud.querySelector('#ui-hp') as HTMLElement;
     this.els.ar = this.hud.querySelector('#ui-ar') as HTMLElement;
     this.els.st = this.hud.querySelector('#ui-st') as HTMLElement;
@@ -416,7 +425,8 @@ export class GameUI {
         <button class="toggle" data-toggle="${key}" role="switch"><i></i></button><span class="set-val"></span></div>`;
     host.innerHTML = `
       <div class="set-section"><h4>Graphics</h4>
-        <div class="set-row"><label>Quality preset</label><div class="seg" id="ui-quality">${quality}</div></div>
+        <div class="set-row"><label>Graphics quality</label><div class="seg" id="ui-quality">${quality}</div></div>
+        <div class="set-note" id="ui-quality-note"></div>
         ${toggle('showFps', 'Show frame rate')}
       </div>
       <div class="set-section"><h4>Controls</h4>
@@ -476,6 +486,8 @@ export class GameUI {
     });
     host.querySelectorAll<HTMLButtonElement>('#ui-quality .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.q === s.quality));
     host.querySelectorAll<HTMLButtonElement>('#ui-hand .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.hand === s.handedness));
+    const note = host.querySelector('#ui-quality-note');
+    if (note) note.textContent = QUALITY_NOTES[s.quality];
   }
 
   setSettings(s: Settings): void {
@@ -651,6 +663,17 @@ export class GameUI {
     if (this.els.loc.textContent !== location) this.els.loc.textContent = location;
     if (this.els.clock.textContent !== clock) this.els.clock.textContent = clock;
     if (this.els.weather.textContent !== weatherLabel) this.els.weather.textContent = weatherLabel;
+  }
+
+  updateFloor(label: string | null): void {
+    const el = this.els.floor;
+    if (!label) {
+      if (!el.classList.contains('hidden')) el.classList.add('hidden');
+      if (el.textContent) el.textContent = '';
+      return;
+    }
+    if (el.textContent !== label) el.textContent = label;
+    if (el.classList.contains('hidden')) el.classList.remove('hidden');
   }
 
   updateMoney(cash: number): void {

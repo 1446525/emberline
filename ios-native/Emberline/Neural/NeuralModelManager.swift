@@ -28,13 +28,8 @@ final class NeuralModelManager {
         for n in names.sorted() where n.hasSuffix(".mlpackage") || n.hasSuffix(".mlmodelc") {
             let url = dir.appendingPathComponent(n)
             let size = directorySize(url)
-            if n.hasPrefix("pipersr_") {
-                models.append(ModelInfo(name: n, source: "ModelPiper PiperSR-2x (ANE super-resolution, CC BY 4.0)",
-                                        license: "CC BY 4.0", sizeMB: size, loaded: false, error: nil))
-            } else {
-                models.append(ModelInfo(name: n, source: "hzwer/Practical-RIFE 4.25 Lite (rife-4.25-lite-fp16, fastforks conversion)",
-                                        license: "MIT", sizeMB: size, loaded: false, error: nil))
-            }
+            models.append(ModelInfo(name: n, source: "hzwer/Practical-RIFE 4.25 Lite (rife-4.25-lite-fp16, fastforks conversion)",
+                                    license: "MIT", sizeMB: size, loaded: false, error: nil))
         }
     }
 

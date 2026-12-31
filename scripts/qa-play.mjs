@@ -238,7 +238,7 @@ try {
   });
 
   await step('wanted level 3 → police dispatch', async () => {
-    await page.evaluate(() => { window.__EMBER__.teleport(-556, 1560, 0.4); });
+    await page.evaluate(() => { window.__EMBER__.teleport(-312, 2372, 0.4); });
     await adv(0.6);
     await page.evaluate(() => window.__EMBER__.setHeat(3));
     let s = await state();
@@ -300,7 +300,7 @@ try {
   await step('day + clear, world regions', async () => {
     await page.evaluate(() => { window.__EMBER__.setTime(11.5); window.__EMBER__.setWeather('clear'); });
     const out = [];
-    for (const [name, x, z, heading] of [['city', -560, 1560, 0.4], ['countryside', 1150, -1450, 1.2], ['desert', 3180, 2500, 2.4], ['coast', -2360, 3480, 0.2]]) {
+    for (const [name, x, z, heading] of [['city', -312, 2372, 0.4], ['countryside', 900, -2500, 1.2], ['desert', 4540, 2500, 2.4], ['coast', -5220, 6415, 0.2]]) {
       await page.evaluate(([px, pz, h]) => window.__EMBER__.teleport(px, pz, h), [x, z, heading]);
       await adv(1.6);
       const s = await state();

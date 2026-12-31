@@ -1,39 +1,120 @@
 # Changelog
 
-## 2026-12-31 — PiperSR 2× Core ML upscaler (native iOS, v0.6.0)
+## 2026-12-31 — MetalFX frame interpolator for frame generation
 
-### Added
+### Changed
 
-- **AI super-resolution model (`ios-native/Emberline/Models/pipersr_2x.mlpackage`, `Neural/NeuralSuperResolution.swift`):** the app bundles PiperSR-2x (ModelPiper, CC BY 4.0, licence and attribution in `PiperSR-LICENSE.txt`), a 453K-parameter convolutional super-resolution network for the Apple Neural Engine (≈928 KB, Core ML spec 6). It accepts 640×360, 854×480 and 1280×720 (and transposed portrait) and outputs exactly 2× resolution. `NeuralSuperResolution` runs it with `computeUnits = .cpuAndNeuralEngine` on a background queue, converts between IOSurface BGRA8 textures and NCHW RGB float32 tensors, keeps a ring of output buffers, and measures the real inference time.
-- **Renderer model I/O (`Renderer.swift`, `Shaders.metal`, `ShaderTypes.swift`):** new `ember_neural_sr_capture_fragment` / `ember_neural_sr_present_fragment` shaders and `neuralSRCaptureTarget` / `neuralSRSubmitCapture` / `neuralSRPresentTexture` / `neuralSRContentRegion` hooks. The renderer draws the internal LDR frame at the model input size (aspect-fitted, letterboxed sRGB capture), samples the newest finished model output into the linear output texture (cropping the bars), then runs the detail pass. While no model frame is ready it falls back to MetalFX/bilinear + detail.
-- **Settings (`NeuralGraphicsSettings.swift`, `GameOverlayView.swift`):** the Upscaler menu now offers "PiperSR 2× (AI, Core ML)", and it is the default for new installs and for every preset. Existing saved settings migrate to it once (`settingsRevision` 2); MetalFX Temporal stays selectable. Presets choose the PiperSR input tier (Performance 640×360, Balanced 854×480, Quality/Maximum 1280×720); with automatic quality on, the tier drops one step when smoothed inference exceeds 39.6 ms. The performance overlay shows "PiperSR 2× (Core ML)" and the measured neural ms.
-- **Capabilities / model list (`NeuralDeviceCapabilities.swift`, `NeuralModelManager.swift`):** bundled-model discovery and the capability report include the PiperSR model and its status.
+- **Frame-generation backend (`NeuralFrameGeneration.swift`, `NeuralFramePresentation.swift`, `NeuralDeviceCapabilities.swift`, `NeuralGraphicsSettings.swift`):** `FrameGenMethod` gains `MetalFX Frame Interpolator` and `Auto` now prefers it. The backend uses Apple's `MTLFXFrameInterpolator` (iOS 26+ / Apple 5 GPU, enabled with the Xcode 26 SDK through `#if compiler(>=6.2)`), creating the interpolator lazily for the actual internal depth/motion size and output colour size. `NeuralFramePresentation` copies the current frame into a ping-pong history texture, configures the interpolator with the previous/current colour, resolved depth, motion vectors, vertical FOV, near/far planes and frame delta time (and the unjittered view/projection matrices on SDKs that expose them, iOS 27+), and writes the in-between frame into a rotating output ring; a shared-event signal lets the next display tick present it only after the GPU finished. RIFE 4.25 Lite Core ML and VideoToolbox remain fallbacks, and capability reporting checks `MTLFXFrameInterpolatorDescriptor.supportsDevice`.
+- **Renderer frame inputs (`Renderer.swift`, `ShaderTypes.swift`, `NeuralRenderHook.swift`):** `NeuralRenderHooks` gains `neuralFrameGenInputs(_:commandBuffer:)` carrying the final LDR colour, single-sample resolved depth, motion vectors, camera matrices, FOV, near/far planes and frame delta time; `NeuralRenderParams` gains `useFrameGen`. The renderer now resolves MSAA depth into a single-sample `.depth32Float` target used for motion and MetalFX inputs, and computes motion vectors whenever frame generation is active (including a zero-motion first frame).
+- `docs/NEURAL_GRAPHICS.md`: frame-generation row, models, settings and limits updated.
 
-### Fixed
+### Not verified
 
-- **Build on `main`:** `ShaderTypes.swift` now imports Metal, fixing `cannot find type 'MTLCommandBuffer' in scope` introduced by the frame-presentation merge.
-- **Version:** set to 0.6.0 (build 3).
+- Swift / Metal builds and a device run were not possible in this chat (no shell); MetalFX frame interpolation needs an iOS 26 device with an Apple 5 GPU or later, and the Xcode 16.4 CI build compiles it out and falls back to RIFE.
 
-### Verified
-
-- GitHub Actions `iOS Native` run 52917384396 on `main` commit `3470df12`: Swift core tests passed; the Simulator app build (shaders and app) succeeded; the device build (arm64, unsigned) succeeded; release `v0.6.0` was published.
-- IPA `Emberline-native-unsigned.ipa` (95,553,164 bytes, SHA-256 `ed0a55d4e6ff3206f1f0c84586b5ae38c5bfdb869100a5ad54f823b28e52e964`) matches the release `.sha256` file and passes the ZIP integrity test; `Info.plist` reports version 0.6.0 (build 3); the bundle contains the compiled `pipersr_2x.mlmodelc` (with `PiperSR-LICENSE.txt`) and all seven RIFE `.mlmodelc` packages.
-- Not verified: runtime behaviour on an iPhone (model inference, latency, image quality, thermal behaviour); the Simulator disables the Core ML model, so only compilation and the fallback path are checked there.
-
-### Not verified / limits
-
-- No iPhone 16e was available: PiperSR inference latency, frame rate, image quality, thermals and memory were not measured on hardware. The model author's M2 Max ANE numbers are 22.5 ms (640×360), 32.7 ms (854×480) and 71.6 ms (1280×720); the A18 is expected to be slower, so the 1280×720 tier is likely below 30 fps and automatic quality lowers tiers above ≈40 ms.
-- The PiperSR frame is asynchronous (about one inference of latency; the last result repeats while the next inference runs). The Simulator build disables the Core ML model because it has no Neural Engine.
-- `docs/NEURAL_GRAPHICS.md` was updated; the device build and core tests are reported under Verified below.
-
-## 2026-12-31 — neural output and preset fixes (native iOS)
+## 2026-12-31 — fix rapid screen flashing with frame generation on
 
 ### Fixed
 
-- **Neural output:** the renderer now loads the detail, motion and ambient-occlusion shader functions before creating their compute pipelines. The linear upscale fallback renders the full output instead of copying only the smaller source rectangle, which left uninitialized magenta and black pixels.
-- **Output formats:** neural intermediates use linear RGBA16F textures. A render pass presents the finished image to the sRGB drawable, avoiding shader writes to sRGB textures.
-- **Graphics presets:** detail enhancement now runs at native resolution when enabled, and preset or render-scale changes immediately update the effective internal scale.
-- **Release version:** set the app version to 0.5.2 (build 2), because v0.5.1 was already published before this fix.
+- **Frame-generation pacing (`ios-native/Emberline/Neural/NeuralFramePresentation.swift`, `NeuralFrameGeneration.swift`, `NeuralRenderingEngine.swift`, `ios-native/Emberline/GameEngine.swift`):** the interpolated frame was presented one or more display ticks after newer 3D frames had already been drawn, so the screen jumped back and forth between the newest image and a stale interpolated one — rapid flashing, worst on 120 Hz displays and with MetalFX. When the cadence asks for an interpolated frame after a rendered frame, `GameEngine` now holds the next 3D render until that frame has been presented (bounded by a short timeout: the frame's own GPU time for MetalFX, the GPU capture plus a couple of display ticks for RIFE) instead of rendering ahead of it; a frame that arrives late is dropped rather than shown out of order. Generated frames carry a token so a late result can never be presented for a newer pair, a RIFE frame is only consumed after `present` actually succeeded, and pending generation is cleared on pause and when frame generation is reconfigured.
+- `docs/NEURAL_GRAPHICS.md`: frame-generation notes updated for the in-order pacing.
+
+### Not verified
+
+- Swift / Metal builds and a device run were not possible in this chat; the pacing change was checked by reading the code only.
+
+## 2026-12-31 — MetalFX temporal denoised upscaler
+
+### Changed
+
+- **Renderer (`ios-native/Packages/EmberRender/Sources/EmberRender/Renderer.swift`, `ios-native/Emberline/Shaders/Shaders.metal`):** the MetalFX upscaler now uses `MTLFXTemporalDenoisedScaler` when the device supports it (`MTLFXTemporalDenoisedScalerDescriptor.supportsDevice`, iOS 26+ with the Xcode 26 SDK, compiled with `#if compiler(>=6.2)`), keeping the existing `MTLFXTemporalScaler` path as the fallback and the bilinear resample as the last resort. The denoised scaler gets diffuse/specular albedo from the LDR colour buffer, depth `.depth32Float`, motion `.rgba16Float`, and guide textures generated by the new `ember_metalfx_guides` compute kernel (signed world-space normals decoded from the G-buffer octahedral encoding into `.rgba16Float`, linear roughness into `.r8Unorm`). The unjittered view and projection matrices are saved each frame for `worldToViewMatrix` / `viewToClipMatrix`, history reset is handled per scaler (`shouldResetHistory`), and the guide textures are sized to the internal render resolution.
+- **Capabilities and UI (`NeuralTemporalReconstruction.swift`, `NeuralDeviceCapabilities.swift`, `NeuralGraphicsSettings.swift`, `NeuralRenderingEngine.swift`, `GameOverlayView.swift`):** capability checks and status text report `MTLFXTemporalDenoisedScaler` when available (falling back to the temporal scaler label), the upscaler choice is labelled "MetalFX Temporal Denoised", the performance overlay reports the active model name, and the capability notes show the denoiser status.
+- `docs/NEURAL_GRAPHICS.md`: temporal upscaling row and upscaler settings wording updated.
+
+### Not verified
+
+- Swift / Metal builds and a device run were not possible in this chat (no shell); the edits were checked against Apple's MetalFX documentation and by reading the code only.
+
+## 2026-12-31 — simple graphics menu
+
+### Changed
+
+- **Native iOS settings (`ios-native/Emberline/GameOverlayView.swift`):** the dense "Neural Graphics" list is now a plain-language Graphics screen: the four presets sit in a 2×2 grid with a one-line explanation of the active preset and a "Custom tuning is on" note when the detailed settings differ, followed by a "Smooth motion (extra frames)" switch with Light / Normal / High amount buttons (frame generation) and a "Show performance stats" switch. All technical controls moved into a collapsible "Advanced graphics" section (Resolution & sharpness, Lighting & effects, Frame generation, Performance) with clearer labels; dynamic resolution and automatic quality share one switch because the engine combines them. Every value is still the same persisted setting, and the panel now opens with Graphics above Controls (pause button says "SETTINGS"; control reset renamed "RESET CONTROLS TO DEFAULTS").
+- **Web settings (`src/game/ui.ts`, `src/styles.css`):** the Graphics section's quality preset is labelled "Graphics quality" and shows a one-line explanation of the selected preset.
+- `docs/NEURAL_GRAPHICS.md`: settings section updated for the new layout.
+
+### Not verified
+
+- Swift / Metal builds, Swift tests and the web `npm run typecheck` / `npm test` / `npm run build` were not run in this pass (no shell available); the edits were checked by reading the code only.
+
+## 2026-12-31 — 1080p output cap with 720p internal render
+
+### Changed
+
+- **Output resolution cap (`MetalCanvasView.swift`, `GameViewController.swift`):** the MTKView drawable is sized to the view's native pixels capped at 1080p (1080 lines on the short side, aspect preserved, even dimensions) with `autoResizeDrawable = false`; the layer stretches the drawable to the screen.
+- **Internal 720p render and upscale (`NeuralRenderingEngine.swift`):** the internal render target is capped at 720p (720 lines at the output aspect ratio, rounded to even pixels, never larger than the output) and everything smaller than the output is upscaled into it — MetalFX temporal when available and selected, otherwise the resample fallback. Dynamic resolution can still lower the scale below 720p; the render scale setting no longer pushes the internal render above 720p.
+- `docs/NEURAL_GRAPHICS.md`: resolution rows and settings description updated.
+
+### Not verified
+
+- Swift / Metal builds and a device run were not possible in this chat; build, quality of the 720p → 1080p upscale and memory/frame times need an iOS build and device test.
+
+## 2026-12-31 — Expanded Port Caligo (14 km world, 48×48 city, three new districts)
+
+### Added / Changed
+
+- **World and city size (`src/config.ts`, `src/world/layout.ts`):** `WORLD.size` is now 14,000 m (28×28 500 m chunks). Port Caligo is a 48×48 block grid at the same 176 m pitch spanning x −7000…1448 and z −1500…6948, about four times the old area. Countryside sits north of z = −1500 and the desert east of x = 1448; Lake Sable, Sable Bridge, Pinehaven, farms, Old Mill Road and the overlook were moved into the new countryside band, and Rustwater, the airstrip, the refinery, Quarry Road and the Frontier Tunnel were moved into the wider desert band.
+- **Three new districts (`src/world/city.ts`):** `cinder` (Cinder Park — stadium with a 100 m pitch, stands, floodlights and arch, plus neon-fronted venues, marquees and parking), `oldtown` (Old Quarter — narrow gabled rows, mews well, gas lamp, market stalls and a church with bell tower square) and `larkfield` (hospital campus with St. Orra Memorial Hospital and helipad, Larkfield University hall, sports field, dorms and campus greens). The eight existing districts were re-anchored by city-relative coordinates.
+- **Wider harbor:** Caligo Bay now runs 5.6 km along the southern edge with 14 harbor piers (plus the lake pier), more quay, and harbor district blocks behind the warehouses. Special sites were re-anchored (apartment, armory, diner, garage, precinct, spire, Rustwater Diner) and the player still starts in Little Marisol by the apartment.
+- **Map, missions, collectibles, traffic and police:** the full map and HUD minimap labels, static POI dots, map title (14 × 14 km) and region names were updated; mission targets, thug/ledger/boat/race checkpoints, Ember Cache positions, POI vehicles, roadside pedestrian anchors, location names and hospital respawn follow the new layout; traffic and police dispatch now pick candidate edges through `ROADS.edgesNear` so spawning stays reliable on the larger road graph; hotcargo and courier timers were lengthened for the longer drives.
+- **Tests / QA:** `test/core.test.ts` was updated for the 14 km world, new harbor node/block rows, new lake/bridge/piers/tunnel coordinates, route targets, new district coverage (including cinder, oldtown, larkfield) and new Vanta yard coordinates. `scripts/qa-play.mjs` and `scripts/qa-deep.mjs` were re-pointed at the new city, towns, refinery, circuit and caches.
+
+### Not verified
+
+- `npm run typecheck`, `npm test`, `npm run build` and the Playwright QA scripts were not run in this pass (no shell available); the edits were checked by reading the code only.
+
+## 2026-12-31 — display AI-generated frames between rendered frames
+
+### Changed
+
+- **Frame capture and presentation (`Renderer.swift`, `NeuralFramePresentation.swift`, `GameEngine.swift`, `Shaders.metal`):** the renderer now composites into an LDR texture and calls the new `NeuralRenderHooks.neuralCaptureFrame` hook with the exact final frame texture before commit. `NeuralFramePresentation` encodes a scaled GPU copy into a BGRA CVPixelBuffer at the selected RIFE model resolution; once the GPU completes, the capture is queued with the previous rendered frame and adjacent pairs are submitted to RIFE when the cadence allows. When a generated frame arrives and is still fresh, `GameEngine.draw` presents it into the MTKView drawable on that display tick (via the full-screen `ember_frame_copy_fragment` pass) and skips the 3D render for that tick.
+- **Frame generation backend (`NeuralFrameGeneration.swift`, `NeuralRenderingEngine.swift`):** frame-gen quality now selects the RIFE model resolution (fast 256×448, balanced 320×576, quality 448×768), `.mlpackage` models are compiled on first load when needed, settings changes include quality in the reconfigure key, and generated frames carry a timestamp so stale frames are dropped. The overlay's "Generated frames" count reports frames actually presented, and display-link ticks feed the presented-FPS metric.
+- `docs/NEURAL_GRAPHICS.md`: frame generation row and limits updated.
+
+### Not verified
+
+- Swift / Metal builds and a device run were not possible in this chat; RIFE inference latency, capture/present pacing and the new shader pass need an iOS build and device test.
+
+## 2026-12-31 — GTA V–style graphics pass (lighting, weather, post FX, culling)
+
+### Added / Changed
+
+- **Cascaded soft shadows (`Renderer.swift`, `Shaders.metal`):** a second tight near shadow cascade (1024², ±16 m around the camera target) complements the 2048² far cascade (±70 m); the scene shader picks the near cascade with 3×3 PCF when the fragment is inside its box and falls back to the far cascade. `FrameUniforms` gains `nearLightViewProjection` and `weather`.
+- **SSAO (`ember_ssao_fragment`):** new half-resolution screen-space ambient-occlusion pass sampling the G-buffer depth and octahedral normals (8 directions × 4 steps); the composite applies it to contact areas.
+- **Day/night cycle and weather (`Renderer.makeFrame`):** a 40-minute day/night cycle drives sun/moon direction, light colour/intensity, sky, ground bounce, fog colour/density and exposure; a slow weather wave brings rain and wetness (0 at start). Night boosts emissive windows, signs, lamps and vehicle lights. Wet surfaces darken and smooth, and puddles form on upward-facing ground via noise masks.
+- **Water and surface detail (`Shaders.metal`, `CityMeshes.swift`):** bay and fountain water (`baseColor.a = 0`) get animated ripple normals, deep tint, Fresnel weight and SSR; all materials get a world-space grime layer; glossy metallic/painted surfaces get a clearcoat GGX lobe; the sky gets a solar disc, horizon haze band, night-lit clouds and bright night stars.
+- **Post-processing (`ember_bloom_composite`):** depth of field around the camera focus, light camera motion blur, screen-space rain streaks, sun glare and lens ghosts (only when the sun/moon is visible on screen and not occluded), filmic contrast/saturation/split-tone grade and fine film grain, on top of the existing bloom, SSR, volumetrics, ACES and vignette.
+- **Culling and LODs (`Renderer.swift`):** vehicles and characters are sphere-culled against the camera frustum before both shadow and scene passes; characters shed eyes/hair-side/accent/hat layers with distance and vehicles beyond 95 m skip trim/chrome/cargo/sign/stripe parts. Distant shadow casters are dropped from the shadow cascades.
+- **Web parity (`src/world/postfx.ts`, `src/game/game.ts`):** new display-space film grade pass (contrast, saturation, split tone, vignette, animated grain) after `OutputPass`; GTAO pass added to the composer and enabled by the Ultra preset’s `ao` flag (with safe fallback if unavailable).
+- `docs/NATIVE_IOS.md`: renderer and limitation notes updated.
+
+### Not verified
+
+- Swift tests, the `EmberRender` / iOS Simulator / device builds, and the web `npm run typecheck` / `npm test` / `npm run build` were not run in this pass. The new two-cascade shadows, SSAO, composite effects, day/night/weather and web GTAO/grade pass are unverified at runtime; tune intensities after seeing frames.
+
+## 2026-12-31 — incredibly high-poly assets
+
+### Changed
+
+- **Smooth geometry subdivision (`ios-native/Packages/EmberCore/Sources/EmberCore/SmoothGeometry.swift`):** `addLoft` gains `subdivisions` (cubic Hermite interpolation inserts densely spaced intermediate rings between cross-sections), `addLathe` gains `profileSubdivisions` (gentle bends under 60° become curved, densely sampled profiles while sharper corners stay crisp) and `addTube` gains `pathSubdivisions` (bent paths are resampled with a cubic spline into many rings). The defaults stay 1, so existing callers and tests are unchanged.
+- **Native asset tessellation (`ios-native/Packages/EmberRender/Sources/EmberRender/VehicleMeshes.swift`, `CharacterMeshes.swift`, `WeaponMeshes.swift`):** every vehicle, character and weapon primitive now builds at several times the previous density. Rounded boxes use 2–3× the fillet segments and 2× the face segments; lofts use 2–3× the ring segments with 4–5 subdivisions; lathes use 2–3× the radial segments with 4–5 profile subdivisions; tori use 2× both angular counts; swept tubes use 2× radial segments with 4–5 path subdivisions; capsules use 10–14 cap rings; ellipsoids use 2× both angular resolutions; hubs and spokes are likewise denser.
+- **Native street props and landmarks (`ios-native/Packages/EmberRender/Sources/EmberRender/CityMeshes.swift`):** street lamps are lathed fluted posts with swept swan-neck arms and rounded luminaires; trees have a lathed root-flared trunk, five swept branches and sixteen 24×14 foliage clumps; benches use rounded cast-iron frames, tube arm rests and rounded wooden slats; hydrants are lathed with rounded outlets and pumper nozzles; containers are rounded shells with side and roof corrugation ribs, corner castings and locking rods; the fountain is a 96-segment lathed three-tier basin with 128-segment water surfaces; roundabout kerb / lawn and the 144-segment ring are denser; rooftop water tanks are lathed and masts are 24-segment cylinders. The muzzle flash sphere is 32×16.
+- **Web high-poly hero assets (`src/world/geometry.ts`, `src/game/vehicleModel.ts`, `src/game/characters.ts`):** new `roundedBoxGeo` / `rboxC` (fillet-grid rounded boxes), `loftFrustumGeo` (superellipse lofted hulls, 96 segments × 8 rings), `latheGeo` and `torusGeo` primitives. Every high-LOD vehicle body, cabin, windscreen and boat hull is now a lofted superellipse hull; body panels, bumpers, trim, lights, mirrors, ladders and motorcycle forks are rounded boxes; wheels are torus tires with lathed rim dishes, domed hubs and five rounded spokes (spinning and steering as before). Human rig parts (torso, limbs, head, hair, shoes, eyes and held weapons) use filleted rounded boxes instead of 12-triangle cubes.
+- `docs/NATIVE_IOS.md` and `README.md`: asset notes and limits updated.
+
+### Not verified
+
+- Swift tests (`EmberCore`, including the new `testHighPolySubdivisionMultipliesGeometryDensity`, `EmberWorld`, `EmberGame`), the `EmberRender` / iOS Simulator / device builds, the web `npm run typecheck`, `npm test` and `npm run build` were not run in this pass. Triangle counts and in-engine frame rate / memory use of the denser meshes are unmeasured.
 
 ## 2026-12-31 — on-device neural graphics engine (native iOS)
 

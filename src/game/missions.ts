@@ -1,5 +1,5 @@
 // Original story campaign and side activities set in Port Caligo.
-import { POI } from '../world/layout';
+import { blockBounds, POI } from '../world/layout';
 import { clamp } from '../core/rng';
 import type { Ped } from './pedestrians';
 import type { VehicleEntity } from './vehiclePhysics';
@@ -36,6 +36,33 @@ export interface MissionDef {
   requires?: string;
   chapter?: string;
 }
+
+const REPEATABLE_IDS = new Set(['embercircuit', 'stadiumsprint', 'marketrun']);
+
+// Cinder Park Stadium: a 100 m sprint lane across the north plaza between the floodlight masts.
+const STADIUM_BLOCK = blockBounds(39, 37);
+const STADIUM_LOT_W = STADIUM_BLOCK.lotMaxX - STADIUM_BLOCK.lotMinX;
+const STADIUM_SPRINT_START = { x: STADIUM_BLOCK.lotMinX + 15, z: STADIUM_BLOCK.lotMinZ + 8 };
+const STADIUM_SPRINT_CHECKPOINTS: Array<{ x: number; z: number }> = [0.25, 0.5, 0.75, 1].map((t) => ({
+  x: STADIUM_SPRINT_START.x + (STADIUM_LOT_W - 30) * t,
+  z: STADIUM_SPRINT_START.z,
+}));
+
+// Old Quarter market square and its three neighbouring stall corners.
+const MARKET_BLOCK = blockBounds(28, 7);
+const MARKET_LOT_D = MARKET_BLOCK.lotMaxZ - MARKET_BLOCK.lotMinZ;
+const MARKET_START = { x: MARKET_BLOCK.cx, z: MARKET_BLOCK.cz + MARKET_LOT_D * 0.22 };
+function marketDropPoint(i: number, j: number): { x: number; z: number } {
+  const b = blockBounds(i, j);
+  const x = Math.abs(b.minX + 2.5 - MARKET_START.x) < Math.abs(b.maxX - 2.5 - MARKET_START.x) ? b.minX + 2.5 : b.maxX - 2.5;
+  const z = Math.abs(b.minZ + 2.5 - MARKET_START.z) < Math.abs(b.maxZ - 2.5 - MARKET_START.z) ? b.minZ + 2.5 : b.maxZ - 2.5;
+  return { x, z };
+}
+const MARKET_DROPS: Array<{ x: number; z: number }> = [
+  marketDropPoint(27, 7),
+  marketDropPoint(28, 8),
+  marketDropPoint(29, 7),
+];
 
 export const MISSION_DEFS: MissionDef[] = [
   {
@@ -76,7 +103,7 @@ export const MISSION_DEFS: MissionDef[] = [
   {
     id: 'embercircuit', kind: 'side', title: 'Ember Circuit', reward: 420,
     blurb: 'Two laps through Little Marisol against the clock. Bring a fast car.',
-    startX: -480, startZ: 2240, startRadius: 7, prompt: 'Start Ember Circuit',
+    startX: 40, startZ: 2900, startRadius: 7, prompt: 'Start Ember Circuit',
   },
   {
     id: 'courier', kind: 'side', title: 'Diner Courier', reward: 280,
@@ -88,13 +115,23 @@ export const MISSION_DEFS: MissionDef[] = [
     blurb: 'A Vanta crew is shaking down dock workers at the Harbor Avenue crossing. The precinct pays cash.',
     startX: POI.precinctDoor.exitX, startZ: POI.precinctDoor.exitZ + 1.2, startRadius: 4.5, prompt: 'Take the bounty',
   },
+  {
+    id: 'stadiumsprint', kind: 'side', title: 'Stadium Sprint', reward: 320,
+    blurb: 'Cinder Park Stadium runs an open sprint across the north plaza. On foot, through every gate, against the clock.',
+    startX: STADIUM_SPRINT_START.x, startZ: STADIUM_SPRINT_START.z, startRadius: 6.5, prompt: 'Start Stadium Sprint (foot time trial)',
+  },
+  {
+    id: 'marketrun', kind: 'side', title: 'Market Run', reward: 450,
+    blurb: 'Old Quarter market orders are piling up. Carry three crates from the market square out to neighbouring stalls.',
+    startX: MARKET_START.x, startZ: MARKET_START.z, startRadius: 6, prompt: 'Start Old Quarter Market Run',
+  },
 ];
 
 export const MISSION_BY_ID: Record<string, MissionDef> = Object.fromEntries(MISSION_DEFS.map((m) => [m.id, m]));
 
 const RACE_CHECKPOINTS: Array<[number, number]> = [
-  [-480, 2240], [-832, 2240], [-832, 1888], [-480, 1888],
-  [-480, 2240], [-832, 2240], [-832, 1888], [-480, 1888],
+  [40, 2900], [-312, 2900], [-312, 2548], [40, 2548],
+  [40, 2900], [-312, 2900], [-312, 2548], [40, 2548],
 ];
 
 export interface ActiveMission {
@@ -115,10 +152,12 @@ export class MissionSystem {
   completed = new Set<string>();
   flags: Record<string, boolean> = {};
   bestRace = 0;
+  bestStadium = 0;
+  bestMarket = 0;
 
   isAvailable(def: MissionDef): boolean {
     if (this.active) return false;
-    if (def.id === 'embercircuit') return true;
+    if (REPEATABLE_IDS.has(def.id)) return true;
     if (this.completed.has(def.id)) return false;
     if (def.requires && !this.completed.has(def.requires)) return false;
     return true;
@@ -143,7 +182,7 @@ export class MissionSystem {
   start(id: string, ctx: MissionCtx): boolean {
     const def = MISSION_BY_ID[id];
     if (!def || this.active) return false;
-    if (!this.isAvailable(def) && def.id !== 'embercircuit') return false;
+    if (!REPEATABLE_IDS.has(def.id) && !this.isAvailable(def)) return false;
     const m: ActiveMission = { def, stage: 0, objective: '', marker: null, timer: 0, limit: 0, data: {}, vehicles: [], peds: [], time: 0 };
     this.active = m;
     ctx.sound('start');
@@ -152,7 +191,7 @@ export class MissionSystem {
     switch (id) {
       case 'homecoming':
         m.objective = 'Drive to Pier 4 on the Harbor waterfront';
-        m.marker = { x: -2760, z: 3470, radius: 18, label: 'Pier 4' };
+        m.marker = { x: POI.pier4.x, z: POI.pier4.z, radius: 18, label: 'Pier 4' };
         m.limit = 175; m.timer = m.limit;
         break;
       case 'hotcargo': {
@@ -177,7 +216,7 @@ export class MissionSystem {
         break;
       }
       case 'rustwater': {
-        const truck = ctx.spawnVehicle('pickup', 1960, 1365, Math.PI / 2, "Sol's Pickup");
+        const truck = ctx.spawnVehicle('pickup', 3360, 1365, Math.PI / 2, "Sol's Pickup");
         m.vehicles.push(truck);
         m.data.truckId = truck.id;
         m.objective = "Take Sol's pickup parked outside the diner";
@@ -186,7 +225,7 @@ export class MissionSystem {
       }
       case 'emberline':
         m.objective = "Meet Hale's team at the Old Refinery";
-        m.marker = { x: 3185, z: 2500, radius: 16, label: 'Old Refinery' };
+        m.marker = { x: POI.refineryDrop.x, z: POI.refineryDrop.z, radius: 16, label: 'Old Refinery' };
         m.data.spawned = false;
         break;
       case 'embercircuit':
@@ -198,15 +237,29 @@ export class MissionSystem {
       case 'courier':
         m.objective = 'Deliver the hot order to the Harborlight Diner';
         m.marker = { x: POI.dinerDoor.exitX, z: POI.dinerDoor.exitZ + 1.0, radius: 14, label: 'Harborlight Diner' };
-        m.limit = 160; m.timer = m.limit;
+        m.limit = 360; m.timer = m.limit;
         break;
       case 'bounty': {
-        for (const [tx, tz] of [[-3110, 3130], [-3140, 3100], [-3095, 3095]]) {
+        for (const [tx, tz] of [[-6220, 5538], [-6190, 5546], [-6176, 5532]]) {
           const p = ctx.spawnThug(tx, tz);
           m.peds.push(p);
         }
         m.objective = 'Take down the Docklands crew (0 / 3)';
-        m.marker = { x: -3115, z: 3110, radius: 16, label: 'Docklands Crew' };
+        m.marker = { x: -6200, z: 5540, radius: 16, label: 'Docklands Crew' };
+        break;
+      }
+      case 'stadiumsprint': {
+        m.objective = `Sprint to gate 1 / ${STADIUM_SPRINT_CHECKPOINTS.length} — on foot`;
+        m.marker = { x: STADIUM_SPRINT_CHECKPOINTS[0].x, z: STADIUM_SPRINT_CHECKPOINTS[0].z, radius: 7, label: 'Sprint Gate 1' };
+        m.data.cp = 0;
+        m.limit = 45; m.timer = m.limit;
+        break;
+      }
+      case 'marketrun': {
+        m.objective = `Deliver the market crate to stall 1 / ${MARKET_DROPS.length}`;
+        m.marker = { x: MARKET_DROPS[0].x, z: MARKET_DROPS[0].z, radius: 8, label: 'Market Delivery 1' };
+        m.data.cp = 0;
+        m.limit = 150; m.timer = m.limit;
         break;
       }
     }
@@ -241,6 +294,14 @@ export class MissionSystem {
       const t = m.time;
       if (!this.bestRace || t < this.bestRace) this.bestRace = t;
       this.flags.raceBest = true;
+    } else if (def.id === 'stadiumsprint') {
+      const t = m.time;
+      if (!this.bestStadium || t < this.bestStadium) this.bestStadium = t;
+      this.flags.stadiumBest = true;
+    } else if (def.id === 'marketrun') {
+      const t = m.time;
+      if (!this.bestMarket || t < this.bestMarket) this.bestMarket = t;
+      this.flags.marketBest = true;
     } else {
       this.completed.add(def.id);
     }
@@ -273,7 +334,7 @@ export class MissionSystem {
     const dist = (x: number, z: number) => Math.hypot(ctx.px - x, ctx.pz - z);
     switch (m.def.id) {
       case 'homecoming': {
-        if (dist(-2760, 3470) < 18) this.succeed(m, ctx);
+        if (dist(POI.pier4.x, POI.pier4.z) < 18) this.succeed(m, ctx);
         break;
       }
       case 'hotcargo': {
@@ -283,7 +344,7 @@ export class MissionSystem {
           m.marker = { x: van.x, z: van.z, radius: 6, label: 'Courier Van' };
           if (ctx.inVehicle === van) {
             m.stage = 1;
-            m.limit = 200; m.timer = m.limit;
+            m.limit = 360; m.timer = m.limit;
             m.objective = 'Deliver the van to Calloway Auto';
             ctx.subtitle('Bex', "Vanta will report that van stolen. Keep it in one piece and get it to my bay.", 4.5);
             ctx.toast('Vanta Logistics has called it in', 'warn');
@@ -303,7 +364,7 @@ export class MissionSystem {
         if (m.stage === 0) {
           if (dist(yard.x, yard.z) < 46 && !m.data.spawned) {
             m.data.spawned = true;
-            const spots: Array<[number, number]> = [[-3452, 2764], [-3440, 2774], [-3395, 2760], [-3380, 2775]];
+            const spots: Array<[number, number]> = [[-6452, 4304], [-6440, 4314], [-6395, 4300], [-6380, 4315]];
             for (const [sx, sz] of spots) { const p = ctx.spawnThug(sx, sz); m.peds.push(p); }
             m.stage = 1;
             ctx.subtitle('Vanta Crew', 'Wrong yard, Calloway.', 2.6);
@@ -317,10 +378,10 @@ export class MissionSystem {
           if (alive === 0) {
             m.stage = 2;
             m.objective = "Grab Vanta's ledger from the yard office";
-            m.marker = { x: -3432, z: 2764, radius: 5, label: 'Ledger' };
+            m.marker = { x: -6432, z: 4304, radius: 5, label: 'Ledger' };
           }
         } else if (m.stage === 2) {
-          if (dist(-3432, 2764) < 5.5) {
+          if (dist(-6432, 4304) < 5.5) {
             m.stage = 3;
             ctx.toast("Vanta's ledger secured", 'success');
             ctx.sound('cash');
@@ -389,12 +450,12 @@ export class MissionSystem {
       }
       case 'emberline': {
         if (m.stage === 0) {
-          m.marker = { x: 3185, z: 2500, radius: 16, label: 'Old Refinery' };
-          if (dist(3220, 2620) < 62 && !m.data.spawned) {
+          m.marker = { x: POI.refineryDrop.x, z: POI.refineryDrop.z, radius: 16, label: 'Old Refinery' };
+          if (dist(4620, 2620) < 62 && !m.data.spawned) {
             m.data.spawned = true;
-            const spots: Array<[number, number]> = [[3200, 2580], [3285, 2545], [3345, 2625], [3262, 2692], [3385, 2525], [3232, 2668]];
+            const spots: Array<[number, number]> = [[4600, 2580], [4685, 2545], [4745, 2625], [4662, 2692], [4785, 2525], [4632, 2668]];
             for (const [sx, sz] of spots) { const p = ctx.spawnThug(sx, sz); m.peds.push(p); }
-            const vane = ctx.spawnThug(3305, 2600, 'vane', 240);
+            const vane = ctx.spawnThug(4705, 2600, 'vane', 240);
             m.peds.push(vane);
             m.stage = 1;
             ctx.subtitle('Ronan Vane', "You should have stayed out of my harbor, Calloway.", 3.8);
@@ -404,7 +465,7 @@ export class MissionSystem {
           const alive = m.peds.filter((p) => !p.dead).length;
           const total = m.peds.length;
           m.objective = `Take down Ronan Vane and his crew (${total - alive} / ${total})`;
-          m.marker = { x: 3290, z: 2600, radius: 14, label: 'Vane' };
+          m.marker = { x: 4690, z: 2600, radius: 14, label: 'Vane' };
           if (alive === 0) {
             m.stage = 2;
             m.objective = 'Return to the 3rd Precinct and close the case';
@@ -451,6 +512,40 @@ export class MissionSystem {
           }
         } else if (dist(POI.precinctDoor.exitX, POI.precinctDoor.exitZ) < 16) {
           this.succeed(m, ctx);
+        }
+        break;
+      }
+      case 'stadiumsprint': {
+        const cp = m.data.cp as number;
+        const target = STADIUM_SPRINT_CHECKPOINTS[Math.min(cp, STADIUM_SPRINT_CHECKPOINTS.length - 1)];
+        m.marker = { x: target.x, z: target.z, radius: 7, label: `Sprint Gate ${cp + 1}` };
+        m.objective = ctx.inVehicle ? 'Get out of the vehicle to run the stadium sprint' : `Sprint to gate ${cp + 1} / ${STADIUM_SPRINT_CHECKPOINTS.length}`;
+        if (!ctx.inVehicle && Math.hypot(ctx.px - target.x, ctx.pz - target.z) < 7.5) {
+          const next = cp + 1;
+          if (next >= STADIUM_SPRINT_CHECKPOINTS.length) { this.succeed(m, ctx); break; }
+          m.data.cp = next;
+          ctx.sound('cash');
+          ctx.toast(`Gate ${next} / ${STADIUM_SPRINT_CHECKPOINTS.length} · ${formatClock(m.timer)} left`, 'info', 1.4);
+          const nt = STADIUM_SPRINT_CHECKPOINTS[next];
+          m.marker = { x: nt.x, z: nt.z, radius: 7, label: `Sprint Gate ${next + 1}` };
+          m.objective = `Sprint to gate ${next + 1} / ${STADIUM_SPRINT_CHECKPOINTS.length}`;
+        }
+        break;
+      }
+      case 'marketrun': {
+        const cp = m.data.cp as number;
+        const target = MARKET_DROPS[Math.min(cp, MARKET_DROPS.length - 1)];
+        m.marker = { x: target.x, z: target.z, radius: 8, label: `Market Delivery ${cp + 1}` };
+        m.objective = `Deliver the market crate to stall ${cp + 1} / ${MARKET_DROPS.length}`;
+        if (Math.hypot(ctx.px - target.x, ctx.pz - target.z) < 8.5) {
+          const next = cp + 1;
+          if (next >= MARKET_DROPS.length) { this.succeed(m, ctx); break; }
+          m.data.cp = next;
+          ctx.sound('cash');
+          ctx.toast(`Delivered ${next} / ${MARKET_DROPS.length}`, 'success', 1.8);
+          const nt = MARKET_DROPS[next];
+          m.marker = { x: nt.x, z: nt.z, radius: 8, label: `Market Delivery ${next + 1}` };
+          m.objective = `Deliver the market crate to stall ${next + 1} / ${MARKET_DROPS.length}`;
         }
         break;
       }

@@ -72,10 +72,11 @@ private struct VehicleParts {
     }
 
     /// Rounded box with smooth fillets: the main building block for body panels, bumpers,
-    /// light bars, mirrors and beacons.
+    /// light bars, mirrors and beacons. Every fillet and face is tessellated at 2x the base count
+    /// for the high-poly vehicle pass.
     mutating func rounded(_ part: VehiclePart, x: Float, y: Float, z: Float, w: Float, h: Float, l: Float, radius: Float, yaw: Float = 0, fillet: Int = 2, face: Int = 1) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addRoundedBox(center: Vec3(x, y, z), size: Vec3(w, h, l), radius: radius, filletSegments: fillet, faceSegments: face, yaw: yaw)
+        g.addRoundedBox(center: Vec3(x, y, z), size: Vec3(w, h, l), radius: radius, filletSegments: fillet * 2, faceSegments: face * 2, yaw: yaw)
         builders[part] = g
     }
 
@@ -88,37 +89,37 @@ private struct VehicleParts {
 
     mutating func cylinder(_ part: VehiclePart, x: Float, y: Float, z: Float, radius: Float, bottomRadius: Float? = nil, width: Float, axis: CylinderAxis, segments: Int = 24) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addCylinder(center: Vec3(x, y, z), radiusBottom: bottomRadius ?? radius, radiusTop: radius, height: width, segments: segments, axis: axis, caps: true)
+        g.addCylinder(center: Vec3(x, y, z), radiusBottom: bottomRadius ?? radius, radiusTop: radius, height: width, segments: segments * 2, axis: axis, caps: true)
         builders[part] = g
     }
 
     mutating func lathe(_ part: VehiclePart, x: Float, y: Float, z: Float, profile: [LathePoint], axis: CylinderAxis = .y, segments: Int = 24) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addLathe(center: Vec3(x, y, z), profile: profile, segments: segments, axis: axis)
+        g.addLathe(center: Vec3(x, y, z), profile: profile, segments: segments * 3, axis: axis, profileSubdivisions: 5)
         builders[part] = g
     }
 
     mutating func torus(_ part: VehiclePart, x: Float, y: Float, z: Float, major: Float, minor: Float, segments: Int = 28, ringSegments: Int = 14, axis: CylinderAxis = .x) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addTorus(center: Vec3(x, y, z), majorRadius: major, minorRadius: minor, segments: segments, ringSegments: ringSegments, axis: axis)
+        g.addTorus(center: Vec3(x, y, z), majorRadius: major, minorRadius: minor, segments: segments * 2, ringSegments: ringSegments * 2, axis: axis)
         builders[part] = g
     }
 
     mutating func capsule(_ part: VehiclePart, x: Float, y: Float, z: Float, radius: Float, height: Float, axis: CylinderAxis = .y, segments: Int = 20) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addCapsule(center: Vec3(x, y, z), radius: radius, height: height, segments: segments, capRings: 6, axis: axis)
+        g.addCapsule(center: Vec3(x, y, z), radius: radius, height: height, segments: segments * 2, capRings: 12, axis: axis)
         builders[part] = g
     }
 
     mutating func tube(_ part: VehiclePart, points: [Vec3], radius: Float, segments: Int = 12) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addTube(points: points, radius: radius, segments: segments)
+        g.addTube(points: points, radius: radius, segments: segments * 2, pathSubdivisions: 4)
         builders[part] = g
     }
 
     mutating func loft(_ part: VehiclePart, sections: [LoftSection], segments: Int = 32) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addLoft(sections: sections, segments: segments)
+        g.addLoft(sections: sections, segments: segments * 3, subdivisions: 4)
         builders[part] = g
     }
 
@@ -143,13 +144,13 @@ private struct VehicleParts {
             lathe(.chrome, x: x, y: y, z: z, profile: profile, axis: .x, segments: 24)
             // Hub cap.
             var hub = builders[.chrome] ?? GeometryBuilder()
-            hub.addEllipsoid(center: Vec3(x + sd * (o + 0.012), y, z), radii: Vec3(0.03, r * 0.17, r * 0.17), segments: 12, rings: 6)
+            hub.addEllipsoid(center: Vec3(x + sd * (o + 0.012), y, z), radii: Vec3(0.03, r * 0.17, r * 0.17), segments: 40, rings: 20)
             builders[.chrome] = hub
             // Spokes fanned around the wheel axis.
             if spokes > 0 {
                 let sw = max(r * 0.07, 0.02)
                 var spoke = GeometryBuilder()
-                spoke.addRoundedBox(center: Vec3(0, 0, rimR * 0.55), size: Vec3(0.032, sw, rimR * 0.92), radius: 0.01, filletSegments: 1, faceSegments: 1)
+                spoke.addRoundedBox(center: Vec3(0, 0, rimR * 0.55), size: Vec3(0.032, sw, rimR * 0.92), radius: 0.01, filletSegments: 4, faceSegments: 3)
                 var g = builders[.chrome] ?? GeometryBuilder()
                 for k in 0..<spokes {
                     let a = Float(k) / Float(spokes) * Float.pi * 2
@@ -242,9 +243,9 @@ enum VehicleMeshBuilder {
                 LoftSection(y: hullMid - 0.004, z: L * 0.45, halfWidth: W * 0.49, halfHeight: hullHalf * (sleek ? 0.94 : 0.97), exponent: 3.8),
                 LoftSection(y: hullMid - (sleek ? 0.03 : 0.012), z: L * 0.5, halfWidth: W * 0.455, halfHeight: hullHalf * 0.88, exponent: 3.0),
             ]
-            g.addLoft(sections: secs, segments: 36)
+            g.addLoft(sections: secs, segments: 108, subdivisions: 5)
             // Hood crease and boot lid lip.
-            g.addRoundedBox(center: Vec3(0, beltY + 0.012, L * 0.34), size: Vec3(W * 0.76, 0.045, L * 0.24), radius: 0.02)
+            g.addRoundedBox(center: Vec3(0, beltY + 0.012, L * 0.34), size: Vec3(W * 0.76, 0.045, L * 0.24), radius: 0.02, filletSegments: 6, faceSegments: 4)
         }
 
         // Cabin glass + roof.
@@ -267,7 +268,7 @@ enum VehicleMeshBuilder {
                     LoftSection(y: cabMid, z: roofFront, halfWidth: cabinTopW * 0.49, halfHeight: cabHalf, exponent: 3.8),
                     LoftSection(y: cabMid - 0.025, z: cabinFront, halfWidth: cabinBottomW * 0.445, halfHeight: cabHalf * 0.86, exponent: 3.0),
                 ]
-                g.addLoft(sections: secs, segments: 32)
+                g.addLoft(sections: secs, segments: 96, subdivisions: 5)
             } else {
                 // Low raked windscreen for the roadster, lofted as a rounded wedge.
                 let zs = cabinCenter + cabinLen * 0.4
@@ -276,7 +277,7 @@ enum VehicleMeshBuilder {
                     LoftSection(y: beltY + 0.12, z: zs + 0.12, halfWidth: cabinBottomW * 0.40, halfHeight: 0.075, exponent: 3.2),
                     LoftSection(y: beltY + 0.17, z: zs - 0.16, halfWidth: cabinBottomW * 0.36, halfHeight: 0.105, exponent: 3.0),
                 ]
-                g.addLoft(sections: secs, segments: 28)
+                g.addLoft(sections: secs, segments: 84, subdivisions: 5)
             }
         }
         if s.kind == .roadster {
@@ -296,7 +297,7 @@ enum VehicleMeshBuilder {
                     LoftSection(y: rMid, z: roofFront - topLen * 0.12, halfWidth: cabinTopW * 0.52, halfHeight: rHalf, exponent: 4.4),
                     LoftSection(y: rMid - 0.004, z: roofFront + 0.015, halfWidth: cabinTopW * 0.46, halfHeight: rHalf * 0.95, exponent: 3.2),
                 ]
-                g.addLoft(sections: secs, segments: 32)
+                g.addLoft(sections: secs, segments: 96, subdivisions: 5)
             }
             // Slim body-colour pillars at the cabin corners break up the glass.
             let px = cabinBottomW * 0.47
@@ -428,7 +429,7 @@ enum VehicleMeshBuilder {
                     LoftSection(y: mid, z: L * 0.47, halfWidth: W * 0.492, halfHeight: half * 0.99, exponent: 5.0),
                     LoftSection(y: mid, z: L * 0.5, halfWidth: W * 0.46, halfHeight: half * 0.94, exponent: 4.0),
                 ]
-                g.addLoft(sections: secs, segments: 32)
+                g.addLoft(sections: secs, segments: 96, subdivisions: 5)
             }
             for sx in [-1.0, 1.0] as [Float] {
                 p.rounded(.glass, x: sx * (W * 0.5 - 0.012), y: H * 0.60, z: 0, w: 0.06, h: H * 0.30, l: L * 0.84, radius: 0.025)
@@ -540,10 +541,10 @@ enum VehicleMeshBuilder {
                 LoftSection(y: mid, z: 0.30, halfWidth: 0.14, halfHeight: half * 0.82, exponent: 3.2),
                 LoftSection(y: mid - 0.02, z: 0.48, halfWidth: 0.09, halfHeight: half * 0.55, exponent: 3.0),
             ]
-            g.addLoft(sections: secs, segments: 28)
+            g.addLoft(sections: secs, segments: 84, subdivisions: 5)
             // Tail cowl and front cowl.
-            g.addRoundedBox(center: Vec3(0, H * 0.63, -wb * 0.5 - 0.06), size: Vec3(0.22, 0.10, 0.48), radius: 0.045)
-            g.addRoundedBox(center: Vec3(0, r * 1.70, wb * 0.5 + 0.0), size: Vec3(0.18, 0.24, 0.30), radius: 0.07)
+            g.addRoundedBox(center: Vec3(0, H * 0.63, -wb * 0.5 - 0.06), size: Vec3(0.22, 0.10, 0.48), radius: 0.045, filletSegments: 6, faceSegments: 4)
+            g.addRoundedBox(center: Vec3(0, r * 1.70, wb * 0.5 + 0.0), size: Vec3(0.18, 0.24, 0.30), radius: 0.07, filletSegments: 6, faceSegments: 4)
         }
         // Seat, engine, forks, bars, exhaust, lights.
         p.rounded(.trim, x: 0, y: H * 0.74, z: -0.36, w: 0.30, h: 0.12, l: 0.62, radius: 0.055)

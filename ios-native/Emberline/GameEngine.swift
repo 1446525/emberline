@@ -30,15 +30,6 @@ final class GameEngine {
     private var pendingPressed: Set<PadButton> = []
     private var impactFlash: Float = 0
     private var logTimer: CFTimeInterval = 0
-    private var lastPreferredFPS = 0
-    private var simFPSFrames = 0
-    private var simFPSElapsed: CFTimeInterval = 0
-    private var simFPS = 60
-    private var simTimeAccumulator: CFTimeInterval = 0
-
-    func setMaxDisplayFPS(_ fps: Int) {
-        neural?.maxDisplayFPS = max(60, fps)
-    }
 
     init(device: MTLDevice, colorPixelFormat: MTLPixelFormat, sampleCount: Int) {
         let t0 = CACurrentMediaTime()
@@ -91,32 +82,20 @@ final class GameEngine {
         hud.started = true
         hud.paused = false
         lastTime = 0
-        simTimeAccumulator = 0
         stepper.reset()
-        neural?.resetFrameGenerationHistory()
     }
 
     func togglePause() {
         guard hud.started else { return }
         hud.paused.toggle()
-        neural?.resetFrameGenerationHistory()
         if !hud.paused {
             lastTime = 0
-            simTimeAccumulator = 0
             stepper.reset()
         }
     }
 
     /// Called from MTKView's draw callback on the main thread.
     func draw(view: MTKView) {
-        let targetFPS = min(max(hud.neural.settings.maxFPS, NeuralGraphicsSettings.minFPS), NeuralGraphicsSettings.maxAllowedFPS)
-        let fgActive = hud.neural.settings.frameGeneration && hud.neural.settings.frameGenIntensity > 0
-        let displayFPS = fgActive ? max(targetFPS, neural?.maxDisplayFPS ?? 120) : targetFPS
-        if displayFPS != lastPreferredFPS {
-            lastPreferredFPS = displayFPS
-            view.preferredFramesPerSecond = displayFPS
-        }
-
         let now = CACurrentMediaTime()
         if lastTime == 0 {
             lastTime = now
@@ -124,7 +103,6 @@ final class GameEngine {
         }
         let dt = min(max(now - lastTime, 0), 0.1)
         lastTime = now
-        simTimeAccumulator += dt
 
         fpsFrames += 1
         fpsElapsed += dt
@@ -149,25 +127,8 @@ final class GameEngine {
         hitFlash = max(0, hitFlash - Float(dt) * 2.2)
         impactFlash = max(0, impactFlash - Float(dt) * 3)
 
-        // Core ML frame generation: if an interpolated frame has been produced,
-        // present it directly into the swapchain on this display tick.
-        if fgActive, let neural, let renderer, neural.hasGeneratedFrameReady {
-            if let genFrame = neural.takeGeneratedFrame() {
-                if renderer.presentGeneratedFrame(in: view, pixelBuffer: genFrame) {
-                    neural.noteGeneratedFramePresented()
-                    neural.noteSimulationFPS(Double(simFPS))
-                    let snap = neural.overlaySnapshot
-                    if snap != hud.neuralOverlay { hud.neuralOverlay = snap }
-                    return
-                }
-            }
-        }
-
-        let simDt = Float(simTimeAccumulator)
-        simTimeAccumulator = 0
-
         if hud.started && !hud.paused {
-            let raw = input.consume(dt: simDt, settings: settings)
+            let raw = input.consume(dt: Float(dt), settings: settings)
             pendingPressed.formUnion(raw.pressed)
             let frameMove = raw.move
             let frameLook = raw.look
@@ -175,65 +136,51 @@ final class GameEngine {
             let frameL2 = raw.l2
             let frameHeld = raw.held
             var firstStep = true
-            let ticks: Int
-            if targetFPS <= 60 {
-                ticks = stepper.advance(deltaTime: simDt) { step in
-                    var si = GameInput()
-                    si.move = frameMove
-                    si.look = firstStep ? frameLook : .zero
-                    si.r2 = frameR2
-                    si.l2 = frameL2
-                    si.held = frameHeld
-                    si.pressed = self.pendingPressed
-                    self.pendingPressed.removeAll()
-                    firstStep = false
-                    self.session.update(input: si, dt: step)
-                }
-            } else if simDt > 0 {
-                // Step once per rendered frame above 60 Hz (up to 10000 Hz) and substep slow frames at <= 1/60 s.
-                let count = max(1, min(stepper.maxTicksPerFrame, Int(ceil(Double(simDt) / (1.0 / 60.0)))))
-                let step = simDt / Float(count)
-                for _ in 0..<count {
-                    var si = GameInput()
-                    si.move = frameMove
-                    si.look = firstStep ? frameLook : .zero
-                    si.r2 = frameR2
-                    si.l2 = frameL2
-                    si.held = frameHeld
-                    si.pressed = self.pendingPressed
-                    self.pendingPressed.removeAll()
-                    firstStep = false
-                    self.session.update(input: si, dt: step)
-                }
-                ticks = count
-            } else {
-                ticks = 0
+            stepper.advance(deltaTime: Float(dt)) { step in
+                var si = GameInput()
+                si.move = frameMove
+                si.look = firstStep ? frameLook : .zero
+                si.r2 = frameR2
+                si.l2 = frameL2
+                si.held = frameHeld
+                si.pressed = self.pendingPressed
+                self.pendingPressed.removeAll()
+                firstStep = false
+                self.session.update(input: si, dt: step)
             }
-            simFPSFrames += ticks
-            simFPSElapsed += Double(simDt)
-            if simFPSElapsed >= 0.5 {
-                simFPS = Int((Double(simFPSFrames) / simFPSElapsed).rounded())
-                simFPSFrames = 0
-                simFPSElapsed = 0
-            }
-            hudTimer += Double(simDt)
+            hudTimer += dt
             if hudTimer >= 0.10 {
                 hudTimer = 0
                 hud.info = session.hud
             }
         } else if !hud.started {
             // Slow orbit around the player behind the title screen.
-            session.player.state.yaw += simDt * 0.08
+            session.player.state.yaw += Float(dt) * 0.08
             session.camera = session.player.camera(colliders: city.colliders, aiming: false)
         }
 
         guard let renderer else { return }
         let cam = session.camera
-        let snapshot = session.snapshot(cameraEye: cam.eye)
-        renderer.draw(in: view, camera: cam, time: Float(now - startTime), snapshot: snapshot)
+        var drawFrame = true
+        if let neural {
+            neural.noteDisplayTick(now)
+            if hud.paused {
+                neural.cancelPendingGeneration()
+            } else if neural.presentGeneratedFrameIfReady(in: view) {
+                // An interpolated frame was presented for the last rendered pair; render next tick.
+                drawFrame = false
+            } else if neural.shouldHoldRender(now: now) {
+                // Hold the next render for a few ticks so the interpolated frame is presented in
+                // order between the two rendered frames it was computed from (no snap-back flicker).
+                drawFrame = false
+            }
+        }
+        if drawFrame {
+            renderer.draw(in: view, camera: cam, time: Float(now - startTime), snapshot: session.snapshot(cameraEye: cam.eye))
+        }
         // Publish the real overlay snapshot to the HUD at 4 Hz (the monitor itself throttles).
         if let neural {
-            neural.noteSimulationFPS(Double(simFPS))
+            neural.noteSimulationFPS(Double(hud.fps))
             let snap = neural.overlaySnapshot
             if snap != hud.neuralOverlay { hud.neuralOverlay = snap }
         }

@@ -312,4 +312,44 @@ final class SmoothGeometryTests: XCTestCase {
         fine.addEllipsoid(center: .zero, radii: Vec3(1, 1, 1), segments: 24, rings: 14)
         XCTAssertGreaterThan(fine.mesh.indices.count / 3, (ball.mesh.indices.count / 3) * 4)
     }
+
+    func testHighPolySubdivisionMultipliesGeometryDensity() {
+        let sections = [
+            LoftSection(y: 0.6, z: -2.0, halfWidth: 0.6, halfHeight: 0.25, exponent: 3.0),
+            LoftSection(y: 0.7, z: -1.0, halfWidth: 0.95, halfHeight: 0.4, exponent: 4.0),
+            LoftSection(y: 0.7, z: 1.0, halfWidth: 0.95, halfHeight: 0.4, exponent: 4.0),
+            LoftSection(y: 0.55, z: 2.0, halfWidth: 0.7, halfHeight: 0.25, exponent: 3.0),
+        ]
+        var coarseLoft = GeometryBuilder()
+        coarseLoft.addLoft(sections: sections, segments: 24)
+        var fineLoft = GeometryBuilder()
+        fineLoft.addLoft(sections: sections, segments: 24, subdivisions: 5)
+        check(fineLoft.mesh)
+        // 4 authored sections plus 5 subdivisions per span give 16 rings: 15 spans of quads.
+        XCTAssertEqual(fineLoft.mesh.indices.count / 3, 15 * 24 * 2 + 2 * 24)
+        XCTAssertGreaterThanOrEqual(fineLoft.mesh.indices.count, coarseLoft.mesh.indices.count * 4)
+        let lb = bounds(fineLoft.mesh)
+        XCTAssertEqual(lb.lo.z, -2.0, accuracy: 0.001)
+        XCTAssertEqual(lb.hi.z, 2.0, accuracy: 0.001)
+
+        let profile = [LathePoint(0, -0.5), LathePoint(0.5, -0.5), LathePoint(0.5, 0.5), LathePoint(0, 0.5)]
+        var coarseLathe = GeometryBuilder()
+        coarseLathe.addLathe(center: Vec3(0, 0, 0), profile: profile, segments: 24)
+        var fineLathe = GeometryBuilder()
+        fineLathe.addLathe(center: Vec3(0, 0, 0), profile: profile, segments: 24, profileSubdivisions: 4)
+        check(fineLathe.mesh)
+        XCTAssertGreaterThanOrEqual(fineLathe.mesh.indices.count, coarseLathe.mesh.indices.count * 4)
+        let rb = bounds(fineLathe.mesh)
+        XCTAssertEqual(rb.hi.x, 0.5, accuracy: 0.01)
+        XCTAssertEqual(rb.lo.y, -0.5, accuracy: 0.01)
+        XCTAssertEqual(rb.hi.y, 0.5, accuracy: 0.01)
+
+        let pts = [Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(1, 1, 0), Vec3(1, 1, 1)]
+        var coarseTube = GeometryBuilder()
+        coarseTube.addTube(points: pts, radius: 0.1, segments: 12)
+        var fineTube = GeometryBuilder()
+        fineTube.addTube(points: pts, radius: 0.1, segments: 12, pathSubdivisions: 4)
+        check(fineTube.mesh)
+        XCTAssertGreaterThanOrEqual(fineTube.mesh.indices.count, coarseTube.mesh.indices.count * 3)
+    }
 }

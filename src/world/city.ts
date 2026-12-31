@@ -1,4 +1,4 @@
-// City builder: 625 blocks, eight districts, roads, landmarks and street dressing.
+// City builder: 48 x 48 blocks (2,304), eleven districts, roads, landmarks and street dressing.
 // Geometry is generated deterministically per 500 m chunk and merged into a few
 // meshes per LOD level.
 import * as THREE from 'three';
@@ -14,39 +14,49 @@ import type { ChunkBuildContext, Lod } from './chunkTypes';
 import {
   boxBase, boxC, coneBase, cylBase, cylC, facadeFaces, flatMark, gableRoofGeom, icoC, planeTop, pyramidRoofGeom, quadVert, sphereC,
 } from './geometry';
-import { billboardMat, neonMat, signMat } from './signs';
+import { billboardMat, neonMat, plaqueAtlasMat, plaqueTextGeometry, signMat } from './signs';
+import { buildingSeed, makeShopSite, type ShopSite } from './shops';
+import { computeBuildingRecord, registerBuilding, sideFromNormal, type BuildingRecord } from './buildings';
 import { WORLD } from '../config';
 
-export type District = 'downtown' | 'midtown' | 'marisol' | 'harbor' | 'foundry' | 'vesper' | 'northgate' | 'heights';
+export type District =
+  | 'downtown' | 'midtown' | 'marisol' | 'harbor' | 'foundry' | 'vesper' | 'northgate' | 'heights'
+  | 'cinder' | 'oldtown' | 'larkfield';
 
 const DISTRICT_LABELS: Record<District, string> = {
   downtown: 'Downtown Caligo', midtown: 'Midtown', marisol: 'Little Marisol', harbor: 'Harbor District',
   foundry: 'Foundry Row', vesper: 'Vesper Hills', northgate: 'Northgate', heights: 'Caligo Heights',
+  cinder: 'Cinder Park', oldtown: 'Old Quarter', larkfield: 'Larkfield Campus',
 };
 
 export function districtLabel(d: District): string { return DISTRICT_LABELS[d]; }
 
 export function cityDistrict(x: number, z: number): District {
-  if (z > 3000 && x < -1300) return 'harbor';
-  if (x < -3000 && z > 1300 && z <= 3000) return 'foundry';
-  if (x < -3000 && z <= 1300) return 'vesper';
-  if (x < -700 && x >= -2800 && z < 1050) return 'northgate';
-  const e = ((x + 2100) / 760) ** 2 + ((z - 1750) / 640) ** 2;
+  const fx = (x - CITY.minX) / (CITY.maxX - CITY.minX);
+  const fz = (z - CITY.minZ) / (CITY.maxZ - CITY.minZ);
+  if (fz > 0.86 && fx < 0.66) return 'harbor';
+  if (fx < 0.22 && fz > 0.40) return 'foundry';
+  if (fx < 0.22) return 'vesper';
+  if (fx > 0.72 && fz < 0.34) return 'larkfield';
+  if (fx > 0.66 && fz >= 0.64) return 'cinder';
+  if (fx > 0.60 && fz >= 0.34) return 'marisol';
+  if (fx > 0.46 && fx <= 0.72 && fz < 0.34) return 'oldtown';
+  if (fx >= 0.22 && fz < 0.34) return 'northgate';
+  const e = ((fx - 0.40) / 0.16) ** 2 + ((fz - 0.50) / 0.14) ** 2;
   if (e < 1) return 'downtown';
   if (e < 1.5) return 'midtown';
-  if (x > -1360 && z > 1000 && z <= 3100) return 'marisol';
   return 'heights';
 }
 
 export function districtAtPoint(x: number, z: number): string {
   if (z < CITY.minZ) {
-    if (z < -1150 && z > -1650 && x > 580 && x < 1220) return 'Pinehaven';
+    if (z < -2250 && z > -2750 && x > 580 && x < 1220) return 'Pinehaven';
     return 'Pinehaven Countryside';
   }
   if (x > CITY.maxX) {
-    if (Math.hypot(x - 1900, z - 1420) < 520) return 'Rustwater';
-    if (Math.hypot(x - 3340, z - 800) < 420) return 'Rustwater Airstrip';
-    if (Math.hypot(x - 3300, z - 2540) < 340) return 'Old Refinery';
+    if (Math.hypot(x - 3300, z - 1420) < 520) return 'Rustwater';
+    if (Math.hypot(x - 4770, z - 800) < 420) return 'Rustwater Airstrip';
+    if (Math.hypot(x - 4705, z - 2540) < 340) return 'Old Refinery';
     return 'Rustwater Desert';
   }
   return DISTRICT_LABELS[cityDistrict(x, z)];
@@ -275,12 +285,315 @@ function addStorefrontGlass(b: { add: (key: string, g: THREE.BufferGeometry, mat
   }
 }
 
+// Ground-floor shop front: glazed windows either side of a lit door, type awning,
+// business sign and window dressing that matches the shop type.
+function addShopFront(ctx: ChunkBuildContext, lod: Lod, shop: ShopSite, front: FrontSide,
+  x: number, z: number, w: number, d: number, baseY: number, buildingH: number): void {
+  const b = ctx.bucket(lod);
+  const m = ctx.mats;
+  const s = sideInfo(front, x, z, w, d);
+  const { nx, nz, ry } = s;
+  const span = s.span;
+  const alongX = (along: number, out: number): number => s.px + nx * out + Math.cos(ry) * along;
+  const alongZ = (along: number, out: number): number => s.pz + nz * out - Math.sin(ry) * along;
+  const part = (mat: string, along: number, y: number, out: number, bw: number, bh: number, bd: number): void => {
+    b.add(mat, boxC(bw, bh, bd, alongX(along, out), y, alongZ(along, out), ry), m);
+  };
+  const glow = (color: string, along: number, y: number, out: number, bw: number, bh: number, bd: number): void => {
+    if (!ctx.high) return;
+    ctx.high.addMat(neonMat(color), boxC(bw, bh, bd, alongX(along, out), y, alongZ(along, out), ry));
+  };
+
+  const frontW = Math.min(span * 0.78, 12.5);
+  const doorW = 1.7, doorH = 2.72;
+  const glassW = Math.max(0.7, frontW / 2 - doorW / 2 - 0.35);
+  const glassH = 2.25;
+  const glassY = baseY + 1.95;
+  const glassAlong = doorW / 2 + 0.35 + glassW / 2;
+
+  // Two display windows with frames and sills.
+  for (const dir of [-1, 1]) {
+    const a = dir * glassAlong;
+    part('glass_dark', a, glassY, 0.09, glassW, glassH, 0.12);
+    part('white_trim', a, glassY + glassH / 2 + 0.12, 0.14, glassW + 0.18, 0.1, 0.12);
+    part('white_trim', a, baseY + 0.72, 0.14, glassW + 0.18, 0.16, 0.16);
+    part('dark_metal', a, glassY, 0.15, 0.06, glassH, 0.1);
+  }
+
+  // Door, handle, threshold and accent frame.
+  part('black_metal', 0, baseY + doorH / 2, 0.1, doorW + 0.24, doorH + 0.12, 0.22);
+  part('glass_dark', 0, baseY + doorH * 0.62, 0.22, doorW * 0.62, doorH * 0.46, 0.06);
+  part('chrome', doorW * 0.32, baseY + 1.25, 0.26, 0.07, 0.38, 0.07);
+  part('wood_dark', 0, baseY + 0.03, 0.55, doorW + 0.5, 0.07, 0.85);
+  glow(shop.accent, -(doorW / 2 + 0.16), baseY + doorH / 2 + 0.05, 0.2, 0.09, doorH + 0.2, 0.1);
+  glow(shop.accent, doorW / 2 + 0.16, baseY + doorH / 2 + 0.05, 0.2, 0.09, doorH + 0.2, 0.1);
+  glow(shop.accent, 0, baseY + doorH + 0.1, 0.2, doorW + 0.42, 0.09, 0.1);
+
+  // Type-coloured awning and business sign.
+  addAwning(b, m, front, x, z, w, d, baseY + 3.42, frontW + 0.9, 1.7, shop.awning);
+  const signW = Math.min(span * 0.62, 8.5);
+  const signH = 1.4;
+  const signY = baseY + Math.min(buildingH - signH / 2 - 0.2, 4.85);
+  part('black_metal', 0, signY, 0.17, signW + 0.4, signH + 0.24, 0.1);
+  if (ctx.high) {
+    ctx.high.addExtra({
+      geom: quadVert(signW, signH, alongX(0, 0.25), signY, alongZ(0, 0.25), ry),
+      mat: signMat(shop.signText, { fg: '#fff1dc', accent: shop.accent, sub: shop.sub }),
+      castShadow: false, receiveShadow: false,
+    });
+  }
+
+  // Window dressing matched to the business.
+  if (shop.type === 'diner') {
+    for (const dir of [-1, 1]) {
+      const a = dir * glassAlong;
+      part('white_trim', a - dir * 0.2, glassY + 0.35, 0.17, Math.min(glassW * 0.5, 1.4), 0.8, 0.05);
+      glow('#ffb347', a - dir * 0.2, glassY + 0.55, 0.2, Math.min(glassW * 0.42, 1.15), 0.08, 0.04);
+      glow('#ffb347', a - dir * 0.2, glassY + 0.35, 0.2, Math.min(glassW * 0.42, 1.15), 0.06, 0.04);
+      part('fabric_red', a + dir * 0.1, glassY - 0.45, 0.19, glassW * 0.5, 0.5, 0.12);
+      part('white_trim', a + dir * 0.1, glassY - 0.72, 0.2, glassW * 0.62, 0.1, 0.14);
+    }
+    glow('#ffb347', 0, baseY + doorH + 0.3, 0.22, 1.5, 0.14, 0.05);
+    // Pie stand by the door.
+    part('wood_dark', doorW / 2 + 1.1, baseY + 0.45, 0.5, 0.7, 0.9, 0.5);
+    b.add('glass_dark', cylBase(0.32, 0.32, 0.32, 12, alongX(doorW / 2 + 1.1, 0.5), baseY + 0.95, alongZ(doorW / 2 + 1.1, 0.5)), m);
+  } else if (shop.type === 'bar') {
+    for (const dir of [-1, 1]) {
+      const a = dir * glassAlong;
+      part('wood_dark', a, glassY - 0.55, 0.16, glassW * 0.9, 0.7, 0.08);
+      glow(dir < 0 ? '#ff4f9a' : '#2ce4d4', a, glassY + 0.7, 0.19, glassW * 0.6, 0.07, 0.05);
+      glow(dir < 0 ? '#2ce4d4' : '#ff4f9a', a, glassY + 0.42, 0.19, glassW * 0.4, 0.07, 0.05);
+      for (let k = 0; k < 3; k++) {
+        const along = a + (k - 1) * 0.45;
+        b.add('chrome', cylBase(0.045, 0.055, 0.45, 8, alongX(along, 0.21), glassY - 0.2, alongZ(along, 0.21)), m);
+      }
+    }
+    glow('#ff4f9a', 0, baseY + doorH + 0.3, 0.22, 1.7, 0.12, 0.05);
+  } else if (shop.type === 'store') {
+    for (const dir of [-1, 1]) {
+      const a = dir * glassAlong;
+      part('galvanized', a, glassY + 0.75, 0.16, glassW * 0.95, 0.07, 0.08);
+      part('galvanized', a, glassY + 0.25, 0.16, glassW * 0.95, 0.07, 0.08);
+      for (let k = 0; k < 6; k++) {
+        const col = pick(['container_red', 'container_blue', 'container_orange', 'container_teal', 'fabric_yellow', 'fabric_red'], hash2(shop.seed & 0xffff, k + dir * 17, 0x5701));
+        const along = a - glassW * 0.34 + (k / 5) * glassW * 0.68;
+        part(col, along, glassY + 0.53, 0.19, 0.24, 0.3, 0.12);
+        part(col, along, glassY + 0.05, 0.19, 0.26, 0.28, 0.12);
+      }
+    }
+    // Produce crates by the door.
+    for (const dir of [-1, 1]) {
+      const along = dir * (doorW / 2 + 0.75);
+      part('wood', along, baseY + 0.3, 0.55, 0.85, 0.6, 0.6);
+      part(dir < 0 ? 'fabric_orange' : 'awning_green', along, baseY + 0.66, 0.55, 0.72, 0.16, 0.48);
+    }
+  } else if (shop.type === 'pharmacy') {
+    for (const dir of [-1, 1]) {
+      const a = dir * glassAlong;
+      part('white_trim', a, glassY - 0.45, 0.16, glassW * 0.85, 0.75, 0.08);
+      part('fabric_white', a - dir * 0.35, glassY + 0.35, 0.18, 0.62, 0.7, 0.05);
+      glow('#5fe0b5', a + dir * 0.45, glassY + 0.45, 0.2, 0.5, 0.13, 0.05);
+      glow('#5fe0b5', a + dir * 0.45, glassY + 0.45, 0.2, 0.13, 0.62, 0.05);
+      for (let k = 0; k < 3; k++) part('white_trim', a - 0.5 + k * 0.5, glassY - 0.45, 0.21, 0.3, 0.26, 0.08);
+      part('fabric_red', a - 0.5, glassY - 0.45, 0.24, 0.1, 0.1, 0.03);
+    }
+    glow('#5fe0b5', 0, baseY + doorH + 0.3, 0.22, 1.4, 0.12, 0.05);
+  } else if (shop.type === 'barber') {
+    // Barber pole beside the door.
+    const poleAlong = -(doorW / 2 + 0.6);
+    const stripes = ['white_trim', 'fabric_red', 'fabric_blue', 'white_trim', 'fabric_red', 'fabric_blue'];
+    for (let k = 0; k < stripes.length; k++) {
+      b.add(stripes[k], cylBase(0.11, 0.11, 0.24, 12, alongX(poleAlong, 0.32), baseY + 0.85 + k * 0.24, alongZ(poleAlong, 0.32)), m);
+    }
+    b.add('chrome', cylBase(0.13, 0.13, 0.08, 12, alongX(poleAlong, 0.32), baseY + 2.33, alongZ(poleAlong, 0.32)), m);
+    for (const dir of [-1, 1]) {
+      const a = dir * glassAlong;
+      part('chrome', a, glassY + 0.25, 0.17, glassW * 0.55, glassH * 0.6, 0.06);
+      part('fabric_red', a, glassY - 0.55, 0.19, glassW * 0.4, 0.5, 0.12);
+      part('chrome', a, glassY - 0.25, 0.19, 0.1, 0.3, 0.1);
+    }
+    glow('#ff5b7a', 0, baseY + doorH + 0.3, 0.22, 1.7, 0.12, 0.05);
+  } else if (shop.type === 'clothing') {
+    for (const dir of [-1, 1]) {
+      const a = dir * glassAlong;
+      // Mannequin in the window and folded colour stacks beside it.
+      const mx2 = a + dir * glassW * 0.12;
+      part('white_trim', mx2, baseY + 0.25, 0.35, 0.5, 0.35, 0.5);
+      part(dir < 0 ? 'fabric_teal' : 'fabric_red', mx2, baseY + 0.95, 0.35, 0.42, 0.78, 0.26);
+      part('fabric_dark', mx2, baseY + 0.6, 0.35, 0.38, 0.16, 0.24);
+      if (ctx.high) b.add('white_trim', sphereC(0.16, 10, 8, alongX(mx2, 0.35), baseY + 1.5, alongZ(mx2, 0.35)), m);
+      for (let k = 0; k < 4; k++) {
+        const col = pick(['fabric_orange', 'fabric_teal', 'fabric_red', 'fabric_white', 'fabric_blue', 'fabric_yellow'], hash2(shop.seed & 0xffff, k + dir * 31, 0x6701));
+        part(col, a - dir * glassW * 0.3, glassY - 0.45 + (k % 2) * 0.28, 0.19, glassW * 0.26, 0.22, 0.14);
+      }
+    }
+    glow('#ff5b9a', 0, baseY + doorH + 0.3, 0.22, 1.7, 0.12, 0.05);
+  } else if (shop.type === 'gunshop') {
+    for (const dir of [-1, 1]) {
+      const a = dir * glassAlong;
+      const bars = Math.max(3, Math.floor(glassW / 0.42));
+      for (let k = 0; k < bars; k++) {
+        const along = a - glassW * 0.42 + (k / Math.max(1, bars - 1)) * glassW * 0.84;
+        part('dark_metal', along, glassY, 0.2, 0.05, glassH, 0.07);
+      }
+      part('wood_dark', a, glassY - 0.55, 0.17, glassW * 0.8, 0.12, 0.08);
+      part('weapon_dark', a - 0.3, glassY - 0.1, 0.21, 0.75, 0.09, 0.07);
+      part('weapon_dark', a + 0.35, glassY - 0.1, 0.21, 0.55, 0.08, 0.07);
+      part('fabric_white', a + dir * 0.15, glassY + 0.55, 0.18, 0.62, 0.62, 0.05);
+      part('fabric_red', a + dir * 0.15, glassY + 0.55, 0.21, 0.24, 0.24, 0.04);
+    }
+    glow('#ffb347', 0, baseY + doorH + 0.3, 0.22, 1.7, 0.12, 0.05);
+  } else {
+    // Garage: roll-up bay slats, tire stacks and an oil drum.
+    for (const dir of [-1, 1]) {
+      const a = dir * glassAlong;
+      for (let k = 0; k < 7; k++) {
+        part(k % 2 === 0 ? 'galvanized' : 'concrete_dark', a, baseY + 0.95 + k * 0.35, 0.18, glassW * 0.98, 0.3, 0.12);
+      }
+      part('marking_yellow', a, baseY + 2.9, 0.2, glassW * 0.98, 0.08, 0.08);
+    }
+    for (const dir of [-1, 1]) {
+      const along = dir * (doorW / 2 + 0.75);
+      b.add('tire', cylBase(0.42, 0.42, 0.28, 14, alongX(along, 0.65), baseY + 0.28, alongZ(along, 0.65)), m);
+      b.add('tire', cylBase(0.42, 0.42, 0.28, 14, alongX(along, 0.65), baseY + 0.56, alongZ(along, 0.65)), m);
+      if (dir > 0) b.add('container_red', cylBase(0.3, 0.3, 0.9, 12, alongX(along + 0.8, 0.6), baseY + 0.45, alongZ(along + 0.8, 0.6)), m);
+    }
+    glow('#4bd6c8', 0, baseY + doorH + 0.3, 0.22, 1.7, 0.12, 0.05);
+  }
+}
+
+// Simplified shop door and awning for low-LOD chunks so every business reads as a
+// shopfront from a distance as well.
+function addShopFrontLow(ctx: ChunkBuildContext, shop: ShopSite, front: FrontSide,
+  x: number, z: number, w: number, d: number, baseY: number): void {
+  const b = ctx.bucket('low');
+  const m = ctx.mats;
+  const s = sideInfo(front, x, z, w, d);
+  const ry = s.ry;
+  const px = s.px + s.nx * 0.1, pz = s.pz + s.nz * 0.1;
+  const doorW = 1.7, doorH = 2.72;
+  b.add('black_metal', boxC(doorW + 0.24, doorH + 0.12, 0.22, px, baseY + doorH / 2, pz, ry), m);
+  b.add('glass_dark', boxC(doorW * 0.62, doorH * 0.46, 0.06, px + s.nx * 0.12, baseY + doorH * 0.62, pz + s.nz * 0.12, ry), m);
+  b.add('chrome', boxC(0.07, 0.38, 0.07, px + s.nx * 0.16, baseY + 1.25, pz + s.nz * 0.16, ry), m);
+  addAwning(b, m, front, x, z, w, d, baseY + 3.42, Math.min(s.span * 0.78, 12.5) + 0.9, 1.7, shop.awning);
+}
+
 interface GenericBld {
   x: number; z: number; w: number; d: number; h: number; style: string;
   roof?: 'flat' | 'gable' | 'pyramid' | 'none';
   rise?: number; roofMat?: string; baseY?: number; noCollider?: boolean;
   details?: boolean; waterTank?: boolean; antenna?: boolean; chimney?: boolean;
   front?: FrontSide; awning?: string; sign?: SignSpec; storefront?: boolean;
+  special?: SpecialSite;
+  /** Full building height for the registry when this call is only the ground tier of a taller tower. */
+  metaHeight?: number;
+  noRegister?: boolean;
+}
+
+const SPECIAL_OWN_DOOR = new Set(['armory', 'dinerHarbor', 'dinerRustwater', 'garage', 'precinct', 'spire']);
+
+const DOOR_ACCENT_BY_DISTRICT: Record<string, string> = {
+  downtown: 'neon_orange', midtown: 'neon_teal', marisol: 'neon_orange', harbor: 'neon_teal',
+  foundry: 'neon_orange', vesper: 'neon_white', northgate: 'neon_white', heights: 'neon_orange',
+  cinder: 'neon_pink', oldtown: 'neon_orange', larkfield: 'neon_teal',
+};
+
+function doorAccentKey(district: string): string {
+  return DOOR_ACCENT_BY_DISTRICT[district] ?? 'neon_orange';
+}
+
+function doorLeafKey(type: BuildingRecord['type'], style: string): string {
+  if (type === 'warehouse') return 'galvanized';
+  if (type === 'office') return 'black_metal';
+  if (type === 'shop') return 'wood_dark';
+  if (style === 'brownstone' || style === 'brick_red' || style === 'brick_dark') return 'wood_dark';
+  if (style.startsWith('glass')) return 'black_metal';
+  return 'wood_dark';
+}
+
+/** Street-level building door: leaf, glazing, handle and a lit accent frame. */
+function addBuildingDoor(ctx: ChunkBuildContext, lod: Lod, rec: BuildingRecord): void {
+  const b = ctx.bucket(lod);
+  const m = ctx.mats;
+  const ry = Math.atan2(rec.doorNX, rec.doorNZ);
+  const px = rec.doorX + rec.doorNX * 0.08;
+  const pz = rec.doorZ + rec.doorNZ * 0.08;
+  const doorW = 1.55, doorH = 2.55;
+  const leaf = doorLeafKey(rec.type, rec.style);
+  b.add('black_metal', boxC(doorW + 0.26, doorH + 0.14, 0.16, px - rec.doorNX * 0.04, BASE_Y + doorH / 2, pz - rec.doorNZ * 0.04, ry), m);
+  b.add(leaf, boxC(doorW, doorH, 0.2, px + rec.doorNX * 0.03, BASE_Y + doorH / 2, pz + rec.doorNZ * 0.03, ry), m);
+  b.add('glass_dark', boxC(doorW * 0.56, doorH * 0.42, 0.05, px + rec.doorNX * 0.14, BASE_Y + doorH * 0.62, pz + rec.doorNZ * 0.14, ry), m);
+  const tx = Math.cos(ry), tz = -Math.sin(ry);
+  b.add('chrome', boxC(0.07, 0.4, 0.07, px + rec.doorNX * 0.18 + tx * doorW * 0.32, BASE_Y + 1.25, pz + rec.doorNZ * 0.18 + tz * doorW * 0.32, ry), m);
+  const accent = doorAccentKey(rec.district);
+  const stripH = doorH + 0.2;
+  b.add(accent, boxC(0.08, stripH, 0.1, px + rec.doorNX * 0.06 + tx * (doorW / 2 + 0.13), BASE_Y + stripH / 2, pz + rec.doorNZ * 0.06 + tz * (doorW / 2 + 0.13), ry), m);
+  b.add(accent, boxC(0.08, stripH, 0.1, px + rec.doorNX * 0.06 - tx * (doorW / 2 + 0.13), BASE_Y + stripH / 2, pz + rec.doorNZ * 0.06 - tz * (doorW / 2 + 0.13), ry), m);
+  b.add(accent, boxC(doorW + 0.34, 0.08, 0.1, px + rec.doorNX * 0.06, BASE_Y + doorH + 0.12, pz + rec.doorNZ * 0.06, ry), m);
+  b.add('lamp_on', boxC(0.5, 0.1, 0.22, px + rec.doorNX * 0.2, BASE_Y + doorH + 0.3, pz + rec.doorNZ * 0.2, ry), m);
+}
+
+/** Small address plaque beside the door, with its number drawn from the shared digit atlas. */
+function addAddressPlaque(ctx: ChunkBuildContext, lod: Lod, rec: BuildingRecord): void {
+  const b = ctx.bucket(lod);
+  const m = ctx.mats;
+  const ry = Math.atan2(rec.doorNX, rec.doorNZ);
+  const tx = Math.cos(ry), tz = -Math.sin(ry);
+  const sideSign = (rec.seed & 1) === 0 ? 1 : -1;
+  const off = sideSign * (rec.specialId ? 2.0 : rec.type === 'shop' ? 1.55 : 1.12);
+  let wx = rec.doorX + tx * off;
+  let wz = rec.doorZ + tz * off;
+  if (Math.abs(tx) > 0.5) wx = Math.max(rec.minX + 0.45, Math.min(rec.maxX - 0.45, wx));
+  else wz = Math.max(rec.minZ + 0.45, Math.min(rec.maxZ - 0.45, wz));
+  const px = wx + rec.doorNX * 0.09;
+  const pz = wz + rec.doorNZ * 0.09;
+  const py = BASE_Y + 2.05;
+  b.add('black_metal', boxC(0.66, 0.3, 0.07, px, py, pz, ry), m);
+  const geom = plaqueTextGeometry(String(rec.number), 0.15, px + rec.doorNX * 0.045, py, pz + rec.doorNZ * 0.045, ry);
+  b.addMat(plaqueAtlasMat(), geom);
+}
+
+function registerCityBuilding(ctx: ChunkBuildContext, lod: Lod, bl: GenericBld, style: string, front: FrontSide, shop: ShopSite | null): BuildingRecord | null {
+  const baseY = bl.baseY ?? BASE_Y;
+  if (bl.noCollider || bl.noRegister || baseY > BASE_Y + 0.5) return null;
+  const special = bl.special;
+  let rec = computeBuildingRecord({
+    x: bl.x, z: bl.z, w: bl.w, d: bl.d, h: bl.metaHeight ?? bl.h, style,
+    district: cityDistrict(bl.x, bl.z),
+    storefront: bl.storefront || !!bl.sign || !!shop,
+    hasSign: !!bl.sign || !!shop,
+    special: special ? {
+      id: special.id, name: special.name, kind: special.kind, interiorId: special.interiorId,
+      doorX: special.doorX, doorZ: special.doorZ, doorNX: special.doorNX, doorNZ: special.doorNZ,
+      exitX: special.exitX, exitZ: special.exitZ, height: special.height,
+      blockI: special.blockI >= 0 ? special.blockI : undefined, blockJ: special.blockJ >= 0 ? special.blockJ : undefined,
+    } : undefined,
+  });
+  if (shop && !special) {
+    rec = {
+      ...rec,
+      name: shop.name,
+      address: `${rec.number} ${shop.name}`,
+    };
+    const shopSide = sideFromNormal(shop.doorNX, shop.doorNZ);
+    if (rec.side === shopSide) {
+      rec = {
+        ...rec,
+        doorX: shop.doorX, doorZ: shop.doorZ, doorNX: shop.doorNX, doorNZ: shop.doorNZ,
+        doorT: 0.5, exitX: shop.exitX, exitZ: shop.exitZ,
+      };
+    }
+  }
+  rec = registerBuilding(rec);
+  const hasOwnShopDoor = !!shop && !special && rec.doorX === shop.doorX && rec.doorZ === shop.doorZ && rec.doorNX === shop.doorNX && rec.doorNZ === shop.doorNZ;
+  const hasOwnSpecialDoor = !!special && SPECIAL_OWN_DOOR.has(special.id);
+  if (!hasOwnShopDoor && !hasOwnSpecialDoor) {
+    addBuildingDoor(ctx, lod, rec);
+  }
+  addAddressPlaque(ctx, lod, rec);
+  // Keep the front-side helper referenced for future LOD variations.
+  void front;
+  return rec;
 }
 
 function addBuilding(ctx: ChunkBuildContext, lod: Lod, bl: GenericBld): void {
@@ -312,6 +625,19 @@ function addBuilding(ctx: ChunkBuildContext, lod: Lod, bl: GenericBld): void {
 
   const front: FrontSide = bl.front ?? 1;
   const s = sideInfo(front, bl.x, bl.z, bl.w, bl.d);
+  const commercial = baseY <= BASE_Y + 0.01 && bl.details !== false && bl.h >= 5.5 && bl.w >= 6 && bl.d >= 6
+    && (bl.storefront || !!bl.sign);
+  let shop: ShopSite | null = null;
+  if (commercial) {
+    const seed = buildingSeed(bl.x, bl.z, bl.w, bl.d, front);
+    shop = makeShopSite(seed, cityDistrict(bl.x, bl.z), bl.x, bl.z, bl.w, bl.d, front);
+    if (ctx.collectShops) ctx.shops.push(shop);
+  }
+  registerCityBuilding(ctx, lod, bl, style, front, shop);
+
+  if (shop && lod === 'low') {
+    addShopFrontLow(ctx, shop, front, bl.x, bl.z, bl.w, bl.d, baseY);
+  }
 
   if (lod === 'high' && bl.details !== false) {
     // Parapet or rooftop clutter
@@ -350,14 +676,18 @@ function addBuilding(ctx: ChunkBuildContext, lod: Lod, bl: GenericBld): void {
       b.add('dark_metal', cylBase(0.12, 0.25, ah, 5, bl.x, roofY + 0.4, bl.z), mats);
       b.add('red_beacon', boxBase(0.34, 0.34, 0.34, bl.x, roofY + 0.4 + ah, bl.z), mats);
     }
-    if (bl.storefront) {
-      addStorefrontGlass(b, mats, front, bl.x, bl.z, bl.w, bl.d, baseY, Math.min(s.span * 0.72, 12));
-      addAwning(b, mats, front, bl.x, bl.z, bl.w, bl.d, baseY + 3.45, Math.min(s.span * 0.8, 13), 1.7, bl.awning ?? 'awning_teal');
-    } else if (bl.awning) {
-      addAwning(b, mats, front, bl.x, bl.z, bl.w, bl.d, baseY + 3.4, Math.min(s.span * 0.72, 12), 1.6, bl.awning);
-    }
-    if (bl.sign) {
-      addWallSign(ctx, lod, front, bl.x, bl.z, bl.w, bl.d, baseY + bl.h * 0.5 + 0.2 < 9 ? baseY + 4.6 : baseY + 5.2, bl.sign);
+    if (shop) {
+      addShopFront(ctx, lod, shop, front, bl.x, bl.z, bl.w, bl.d, baseY, bl.h);
+    } else {
+      if (bl.storefront) {
+        addStorefrontGlass(b, mats, front, bl.x, bl.z, bl.w, bl.d, baseY, Math.min(s.span * 0.72, 12));
+        addAwning(b, mats, front, bl.x, bl.z, bl.w, bl.d, baseY + 3.45, Math.min(s.span * 0.8, 13), 1.7, bl.awning ?? 'awning_teal');
+      } else if (bl.awning) {
+        addAwning(b, mats, front, bl.x, bl.z, bl.w, bl.d, baseY + 3.4, Math.min(s.span * 0.72, 12), 1.6, bl.awning);
+      }
+      if (bl.sign) {
+        addWallSign(ctx, lod, front, bl.x, bl.z, bl.w, bl.d, baseY + bl.h * 0.5 + 0.2 < 9 ? baseY + 4.6 : baseY + 5.2, bl.sign);
+      }
     }
   }
 }
@@ -371,14 +701,14 @@ function addTower(ctx: ChunkBuildContext, lod: Lod, x: number, z: number, w: num
   if (options.podium) {
     const podStyle = style.startsWith('glass') ? 'deco_stone' : 'concrete';
     const podH = 9 + hash2(Math.round(x), Math.round(z), 5) * 4;
-    addBuilding(ctx, lod, { x, z, w: w + 14, d: d + 14, h: podH, style: podStyle, baseY, front: 1, details: true });
+    addBuilding(ctx, lod, { x, z, w: w + 14, d: d + 14, h: podH, metaHeight: h, style: podStyle, baseY, front: 1, details: true });
     startY = baseY + podH;
   }
   const H = h - (startY - baseY);
   const s1 = H * (h > 140 ? 0.66 : 0.8);
   const s2 = H * 0.9;
   // Base tier (provides collision when there is no podium)
-  addBuilding(ctx, lod, { x, z, w, d, h: s1, style, baseY: startY, noCollider: options.podium, details: true });
+  addBuilding(ctx, lod, { x, z, w, d, h: s1, metaHeight: h, style, baseY: startY, noCollider: options.podium, details: true });
   // Setbacks (no collision needed above ground)
   addBuilding(ctx, lod, { x, z, w: w * 0.78, d: d * 0.78, h: s2 - s1, style, baseY: startY + s1, noCollider: true, details: false });
   addBuilding(ctx, lod, { x, z, w: w * 0.56, d: d * 0.56, h: H - s2, style, baseY: startY + s2, noCollider: true, details: false });
@@ -496,7 +826,10 @@ const SIDEWALK_PROPS_Z = 1.2;
 // Block builders by district
 // ---------------------------------------------------------------------------
 
-const PARK_BLOCKS = new Set(['12,9', '13,9', '12,10', '13,10']);
+const PARK_BLOCKS = new Set(['21,20', '22,20', '21,21', '22,21']);
+const STADIUM_BLOCKS = new Set(['39,37']);
+const OLDTOWN_LANDMARKS = new Set(['28,7']);
+const CAMPUS_LANDMARKS = new Set(['38,7', '42,8']);
 const MARISOL_SHOPS = [
   ['CAFÉ MARISOL', 'CAFE • PAN DULCE', '#4bd6c8'],
   ['BODEGA NO. 3', 'GROCERIES • 24 H', '#ffb347'],
@@ -521,6 +854,24 @@ const HEIGHTS_SHOPS = [
   ['BLUE DOOR CAFE', 'COFFEE • BAKERY', '#7bd3ff'],
   ['CALIGO CLEANERS', 'DRY CLEANING', '#f4e0ba'],
 ];
+const CINDER_SHOPS = [
+  ['CINDER ARCADE', 'TOKENS • PRIZES', '#ff5b9a'],
+  ['THE PALACE', 'LIVE MUSIC • FRI-SAT', '#ffb347'],
+  ['LUCKY 8', 'CASINO • OPEN 24H', '#ffcf6b'],
+  ['ORBIT CINEMA', 'NOW SHOWING', '#7bd3ff'],
+  ['HOTEL CINDER', 'ROOMS • SUITES', '#ff6b4a'],
+  ['NITRO KART', 'INDOOR RACING', '#4bd6c8'],
+  ['STARLITE BOWL', 'LANES • BAR', '#8be09b'],
+  ['MIDWAY GRILL', 'BURGERS • SHAKES', '#ffd166'],
+];
+const OLDTOWN_SHOPS = [
+  ['ANTIQUES ROW', 'ESTATE FINDS', '#ffcf6b'],
+  ['THE OLD BELL', 'PUB • LODGING', '#ffb347'],
+  ['TOBACCONIST', 'NEWS • PIPES', '#f4e0ba'],
+  ['MARISOL TAILOR', 'BESPOKE', '#7bd3ff'],
+  ['QUILL & INK', 'BOOKS • MAPS', '#8be09b'],
+  ['CAFE SANTIAGO', 'TEA • PASTRY', '#ff6b4a'],
+];
 
 function pickSign(list: string[][], seed: number): SignSpec {
   const e = pick(list, hash2(seed, seed * 3 + 1, 19));
@@ -532,7 +883,8 @@ function addStreetTreesAndLamps(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod
   // Lamps: two per block, on opposite corners, arms reaching over the street.
   addStreetLamp(ctx, lod, b.minX + 0.95, b.minZ + 0.95, BASE_Y, -1, 0, 0xffd6a0);
   addStreetLamp(ctx, lod, b.maxX - 0.95, b.maxZ - 0.95, BASE_Y, 1, 0, 0xffd6a0);
-  const count = district === 'downtown' || district === 'midtown' || district === 'marisol' || district === 'harbor' ? 2 : district === 'foundry' ? (r < 0.5 ? 1 : 0) : 2;
+  const count = district === 'downtown' || district === 'midtown' || district === 'marisol' || district === 'harbor'
+    ? 2 : district === 'foundry' ? (r < 0.5 ? 1 : 0) : district === 'cinder' ? 1 : district === 'oldtown' ? 1 : 2;
   for (let k = 0; k < count; k++) {
     const side = Math.floor(hash2(b.i * 3 + k, b.j * 5 + k, 823) * 4);
     const t = 0.2 + hash2(b.i + k * 7, b.j + k * 11, 827) * 0.6;
@@ -556,7 +908,7 @@ function buildParkBlock(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod): void 
   bucket.add('park_path', planeTop(lw, 3.4, b.cx, BASE_Y + 0.025, b.cz, 3, 3), m);
   bucket.add('park_path', planeTop(3.4, ld, b.cx, BASE_Y + 0.028, b.cz, 3, 3), m);
   // Central fountain in the north-west park block.
-  if (b.i === 12 && b.j === 9) {
+  if (b.i === 21 && b.j === 20) {
     bucket.add('concrete', cylBase(5.4, 5.8, 0.7, 18, b.cx, BASE_Y, b.cz), m);
     bucket.add('pool_water', cylBase(4.7, 4.7, 0.14, 18, b.cx, BASE_Y + 0.66, b.cz), m);
     bucket.add('concrete', cylBase(0.9, 1.2, 2.0, 10, b.cx, BASE_Y, b.cz), m);
@@ -597,11 +949,13 @@ function buildParkBlock(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod): void 
 }
 
 function isParkBlock(i: number, j: number): boolean {
-  if (PARK_BLOCKS.has(`${i},${j}`)) return true;
+  const key = `${i},${j}`;
+  if (PARK_BLOCKS.has(key)) return true;
+  if (STADIUM_BLOCKS.has(key) || OLDTOWN_LANDMARKS.has(key) || CAMPUS_LANDMARKS.has(key)) return false;
   if (specialSiteAtBlock(i, j)) return false;
   const b = blockBounds(i, j);
   const d = cityDistrict(b.cx, b.cz);
-  if (d === 'downtown' || d === 'harbor' || d === 'foundry') return false;
+  if (d === 'downtown' || d === 'harbor' || d === 'foundry' || d === 'cinder') return false;
   return hash2(i, j, 421) < 0.03;
 }
 
@@ -682,21 +1036,19 @@ function addDoorVisual(ctx: ChunkBuildContext, site: SpecialSite, lod: Lod, colo
   b.add('dark_metal', boxC(width, height, 0.18, px, BASE_Y + height / 2, pz, ry), m);
   b.add('glass_dark', boxC(width * 0.56, height * 0.42, 0.05, px + site.doorNX * 0.11, BASE_Y + height * 0.62, pz + site.doorNZ * 0.11, ry), m);
   b.add('chrome', boxC(0.08, 0.42, 0.08, px + site.doorNX * 0.2 + Math.cos(ry) * 0.62, BASE_Y + 1.28, pz + site.doorNZ * 0.2 - Math.sin(ry) * 0.62, ry), m);
-  if (lod === 'high' && ctx.high) {
-    const tx = Math.cos(ry), tz = -Math.sin(ry);
-    const stripH = height + 0.25;
-    const g1 = boxC(0.09, stripH, 0.1, px + site.doorNX * 0.1 + tx * (width / 2 + 0.1), BASE_Y + stripH / 2, pz + site.doorNZ * 0.1 + tz * (width / 2 + 0.1), ry);
-    const g2 = boxC(0.09, stripH, 0.1, px + site.doorNX * 0.1 - tx * (width / 2 + 0.1), BASE_Y + stripH / 2, pz + site.doorNZ * 0.1 - tz * (width / 2 + 0.1), ry);
-    ctx.high.addMat(neonMat(color), g1);
-    ctx.high.addMat(neonMat(color), g2);
-  }
+  const tx = Math.cos(ry), tz = -Math.sin(ry);
+  const stripH = height + 0.25;
+  const g1 = boxC(0.09, stripH, 0.1, px + site.doorNX * 0.1 + tx * (width / 2 + 0.1), BASE_Y + stripH / 2, pz + site.doorNZ * 0.1 + tz * (width / 2 + 0.1), ry);
+  const g2 = boxC(0.09, stripH, 0.1, px + site.doorNX * 0.1 - tx * (width / 2 + 0.1), BASE_Y + stripH / 2, pz + site.doorNZ * 0.1 - tz * (width / 2 + 0.1), ry);
+  b.addMat(neonMat(color), g1);
+  b.addMat(neonMat(color), g2);
 }
 
 function specialBuildingBox(ctx: ChunkBuildContext, lod: Lod, site: SpecialSite, styleOverride?: string, height?: number, roofDetails = true, noCollider = false): void {
   const w = site.maxX - site.minX, d = site.maxZ - site.minZ;
   const x = (site.minX + site.maxX) / 2, z = (site.minZ + site.maxZ) / 2;
   const style = styleOverride ?? site.style ?? 'brick_red';
-  addBuilding(ctx, lod, { x, z, w, d, h: height ?? site.height, style, baseY: BASE_Y, noCollider, details: roofDetails });
+  addBuilding(ctx, lod, { x, z, w, d, h: height ?? site.height, style, baseY: BASE_Y, noCollider, details: roofDetails, special: site });
 }
 
 function addSiteSign(ctx: ChunkBuildContext, site: SpecialSite, text: string, sub: string | undefined, width: number, height: number, y: number): void {
@@ -722,7 +1074,7 @@ function buildSpecialBlock(ctx: ChunkBuildContext, b: BlockBounds, site: Special
     bucket.add('plaza', planeTop(lw, ld, b.cx, BASE_Y + 0.006, b.cz, 5, 5), m);
     const H = site.height;
     // Stepped glass tower
-    addBuilding(ctx, lod, { x: sx, z: sz, w, d, h: 66, style: 'glass_dark', baseY: BASE_Y, details: true, front: 0 });
+    addBuilding(ctx, lod, { x: sx, z: sz, w, d, h: 66, style: 'glass_dark', baseY: BASE_Y, details: true, front: 0, special: site });
     addBuilding(ctx, lod, { x: sx, z: sz, w: w * 0.82, d: d * 0.82, h: 78, style: 'glass_dark', baseY: BASE_Y + 66, noCollider: true, details: false });
     addBuilding(ctx, lod, { x: sx, z: sz, w: w * 0.66, d: d * 0.66, h: 84, style: 'deco_stone', baseY: BASE_Y + 144, noCollider: true, details: false });
     addBuilding(ctx, lod, { x: sx, z: sz, w: w * 0.46, d: d * 0.46, h: 38, style: 'glass_dark', baseY: BASE_Y + 228, noCollider: true, details: false });
@@ -1224,6 +1576,350 @@ function buildHarborBlock(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod): voi
   }
 }
 
+// ---------------------------------------------------------------------------
+// Cinder Park: entertainment and stadium quarter
+// ---------------------------------------------------------------------------
+
+function buildStadium(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod): void {
+  const m = ctx.mats;
+  const bucket = ctx.bucket(lod);
+  const lw = b.lotMaxX - b.lotMinX, ld = b.lotMaxZ - b.lotMinZ;
+  const cx = b.cx, cz = b.cz;
+  bucket.add('plaza', planeTop(lw, ld, cx, BASE_Y + 0.006, cz, 5, 5), m);
+  // Pitch and markings
+  const fw = Math.min(lw * 0.54, 80), fd = Math.min(ld * 0.42, 56);
+  bucket.add('field_green', planeTop(fw, fd, cx, BASE_Y + 0.04, cz, 10, 10), m);
+  const my = BASE_Y + 0.065;
+  bucket.add('marking_white', flatMark(cx - fw * 0.44, cz, cx + fw * 0.44, cz, 0.28, my), m);
+  bucket.add('marking_white', flatMark(cx, cz - fd * 0.44, cx, cz + fd * 0.44, 0.28, my), m);
+  for (let k = 0; k < 18; k++) {
+    const a0 = (k / 18) * Math.PI * 2, a1 = ((k + 1) / 18) * Math.PI * 2;
+    const rr = fw * 0.14;
+    bucket.add('marking_white', flatMark(cx + Math.cos(a0) * rr, cz + Math.sin(a0) * rr, cx + Math.cos(a1) * rr, cz + Math.sin(a1) * rr, 0.2, my), m);
+  }
+  // Stepped stands on all four sides
+  const standH = 14;
+  const tiers = lod === 'high' ? 4 : 2;
+  const longW = fw + 10, longD = ld * 0.16;
+  const endW = lw * 0.13, endD = fd + 5;
+  const seatMats = ['fabric_red', 'fabric_blue', 'fabric_grey'];
+  const stands: Array<{ x: number; z: number; w: number; d: number }> = [
+    { x: cx, z: cz - fd / 2 - longD / 2 + 1.5, w: longW, d: longD },
+    { x: cx, z: cz + fd / 2 + longD / 2 - 1.5, w: longW, d: longD },
+    { x: cx - fw / 2 - endW / 2 + 1.5, z: cz, w: endW, d: endD },
+    { x: cx + fw / 2 + endW / 2 - 1.5, z: cz, w: endW, d: endD },
+  ];
+  for (let s = 0; s < stands.length; s++) {
+    const st = stands[s];
+    for (let t = 0; t < tiers; t++) {
+      const th = standH / tiers;
+      const shrink = 1 - t * 0.1;
+      const key = t === tiers - 1 ? seatMats[(s + t) % seatMats.length] : 'concrete_dark';
+      bucket.add(key, boxBase(st.w * shrink, th, st.d * shrink, st.x, BASE_Y + t * th, st.z), m);
+    }
+    ctx.addCollider(st.x - st.w / 2, st.z - st.d / 2, st.x + st.w / 2, st.z + st.d / 2, BASE_Y, BASE_Y + standH, 'stadium');
+  }
+  // Canopy roof over the south stand
+  const southZ = cz + fd / 2 + longD - 1.5;
+  if (lod === 'high') {
+    bucket.add('dark_metal', boxBase(longW + 2, 0.4, longD + 3, cx, BASE_Y + standH + 4.2, southZ), m);
+    for (const sx of [-1, 1]) bucket.add('dark_metal', boxBase(0.4, 4.4, 0.4, cx + sx * (longW / 2), BASE_Y + standH, southZ), m);
+  }
+  // Floodlight masts at the corners
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const px = cx + sx * (lw * 0.44), pz = cz + sz * (ld * 0.42);
+    bucket.add('galvanized', cylBase(0.22, 0.42, 34, 6, px, BASE_Y, pz), m);
+    bucket.add('dark_metal', boxBase(5.6, 0.5, 1.0, px - sx * 1.4, BASE_Y + 34, pz - sz * 1.4), m);
+    bucket.add('lamp_on', boxBase(4.6, 0.9, 0.3, px - sx * 1.4, BASE_Y + 34.5, pz - sz * 1.4), m);
+    bucket.add('red_beacon', boxBase(0.45, 0.45, 0.45, px, BASE_Y + 34.6, pz), m);
+    ctx.addCollider(px - 0.5, pz - 0.5, px + 0.5, pz + 0.5, BASE_Y, BASE_Y + 34, 'mast');
+    ctx.addLamp(px - sx * 1.4, BASE_Y + 34.6, pz - sz * 1.4, 0xfff0d0);
+  }
+  // Entrance arch with the stadium sign on the north street
+  const az = cz - ld * 0.44;
+  for (const sx of [-1, 1]) bucket.add('deco_stone', boxBase(1.6, 15, 1.6, cx + sx * 8.2, BASE_Y, az), m);
+  bucket.add('deco_stone', boxBase(19.4, 2.0, 2.0, cx, BASE_Y + 15, az), m);
+  if (lod === 'high' && ctx.high) {
+    ctx.high.addExtra({
+      geom: quadVert(15, 2.6, cx, BASE_Y + 16.6, az - 0.9, Math.PI),
+      mat: signMat('CINDER PARK', { fg: '#fff1dc', accent: '#ff9b3d', sub: 'CALIGO STADIUM' }), castShadow: false, receiveShadow: false,
+    });
+    const strips: THREE.BufferGeometry[] = [];
+    strips.push(boxC(12, 0.16, 0.14, cx, BASE_Y + 11.2, az - 0.86));
+    strips.push(boxC(10, 0.16, 0.14, cx, BASE_Y + 5.6, az - 0.86));
+    for (const g of strips) ctx.high.addMat(neonMat('#ff9b3d'), g);
+  }
+}
+
+function buildCinderBlock(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod): void {
+  const m = ctx.mats;
+  const bucket = ctx.bucket(lod);
+  const lw = b.lotMaxX - b.lotMinX, ld = b.lotMaxZ - b.lotMinZ;
+  const r = hash2(b.i, b.j, 9101), r2 = hash2(b.i, b.j, 9102), r3 = hash2(b.i, b.j, 9103);
+  bucket.add('plaza', planeTop(lw - 6, ld - 6, b.cx, BASE_Y + 0.006, b.cz, 5, 5), m);
+  if (STADIUM_BLOCKS.has(`${b.i},${b.j}`)) {
+    buildStadium(ctx, b, lod);
+    return;
+  }
+  if (r < 0.22) {
+    // Paid parking lot with a lit ticket kiosk
+    bucket.add('lot_asphalt', planeTop(lw - 10, ld - 10, b.cx, BASE_Y + 0.01, b.cz, 8, 8), m);
+    if (lod === 'high') {
+      for (let k = 0; k < 7; k++) {
+        const x = b.lotMinX + 14 + k * (lw - 24) / 6;
+        bucket.add('marking_white', flatMark(x, b.lotMinZ + 14, x, b.lotMaxZ - 14, 0.13, BASE_Y + 0.03), m);
+      }
+    }
+    addBuilding(ctx, lod, {
+      x: b.lotMaxX - 12, z: b.lotMinZ + 12, w: 10, d: 8, h: 4.2, style: 'deco_stone', front: 0,
+      details: true, sign: pickSign(CINDER_SHOPS, b.i * 3 + b.j),
+    });
+    addCityTree(ctx, lod, b.lotMinX + 9, b.lotMinZ + 10, BASE_Y, 0.9, 9104, true);
+    return;
+  }
+  const styles = ['deco_stone', 'concrete', 'glass_dark', 'brick_dark'];
+  const w1 = lw * 0.62, d1 = ld * 0.36, w2 = lw * 0.58, d2 = ld * 0.34;
+  const z1 = b.lotMinZ + ld * 0.24, z2 = b.lotMaxZ - ld * 0.22;
+  const h1 = 15 + r2 * 16, h2 = 16 + r3 * 22;
+  addBuilding(ctx, lod, {
+    x: b.cx, z: z1, w: w1, d: d1, h: h1, style: pick(styles, hash2(b.i, b.j, 9105)), front: 0,
+    storefront: true, awning: 'awning_red', sign: pickSign(CINDER_SHOPS, b.i * 7 + b.j * 3),
+  });
+  addBuilding(ctx, lod, {
+    x: b.cx, z: z2, w: w2, d: d2, h: h2, style: pick(styles, hash2(b.i, b.j, 9106)), front: 1,
+    storefront: true, awning: 'awning_teal', sign: pickSign(CINDER_SHOPS, b.i * 11 + b.j * 5),
+  });
+  if (lod === 'high' && ctx.high) {
+    // Neon marquee bands and bulb rows along both street fronts.
+    const neonCols = ['#ff4fa3', '#ffb347', '#4bd6c8', '#ff5b4a'];
+    for (let k = 0; k < 2; k++) {
+      const zf = k === 0 ? z1 - d1 / 2 - 0.2 : z2 + d2 / 2 + 0.2;
+      const wf = k === 0 ? w1 : w2;
+      const strip = boxC(wf * 0.8, 0.22, 0.12, b.cx, BASE_Y + 4.6, zf);
+      ctx.high.addMat(neonMat(neonCols[(b.i + b.j + k) % neonCols.length]), strip);
+      const strip2 = boxC(wf * 0.8, 0.12, 0.1, b.cx, BASE_Y + 5.05, zf);
+      ctx.high.addMat(neonMat(neonCols[(b.i + b.j + k + 1) % neonCols.length]), strip2);
+      for (let q = 0; q < 8; q++) {
+        const bx = b.cx - wf * 0.36 + (q / 7) * wf * 0.72;
+        ctx.high.addMat(neonMat('#fff1c0'), sphereC(0.11, 6, 4, bx, BASE_Y + 3.95, zf + (k === 0 ? -0.22 : 0.22)));
+      }
+    }
+    // Courtyard marquee arch
+    for (const sx of [-1, 1]) bucket.add('dark_metal', boxBase(0.28, 5.2, 0.28, b.cx + sx * 4.2, BASE_Y, b.cz), m);
+    bucket.add('dark_metal', boxBase(9.0, 0.4, 0.4, b.cx, BASE_Y + 5.2, b.cz), m);
+    ctx.high.addMat(neonMat('#ffcf5a'), boxC(8.2, 0.6, 0.18, b.cx, BASE_Y + 4.5, b.cz));
+    addCityTree(ctx, lod, b.cx - lw * 0.32, b.cz, BASE_Y, 0.95, 9110, true);
+    addCityTree(ctx, lod, b.cx + lw * 0.32, b.cz, BASE_Y, 0.95, 9111, true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Old Quarter: historic old town
+// ---------------------------------------------------------------------------
+
+function buildOldtownBlock(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod): void {
+  const m = ctx.mats;
+  const bucket = ctx.bucket(lod);
+  const lw = b.lotMaxX - b.lotMinX, ld = b.lotMaxZ - b.lotMinZ;
+  bucket.add('plaza', planeTop(lw, ld, b.cx, BASE_Y + 0.006, b.cz, 4, 4), m);
+  if (OLDTOWN_LANDMARKS.has(`${b.i},${b.j}`)) {
+    // Old Quarter church and market square
+    const bx = b.cx, bz = b.cz - ld * 0.14;
+    const cw = lw * 0.38, cd = ld * 0.42, ch = 11;
+    addBuilding(ctx, lod, {
+      x: bx, z: bz, w: cw, d: cd, h: ch, style: 'deco_stone', roof: 'gable', rise: 5.5, roofMat: 'roof_tile',
+      front: 1, details: true,
+    });
+    const tx = bx + cw / 2 - 2.2, tz = bz + cd / 2 + 1.8;
+    bucket.add('deco_stone', boxBase(4.4, 21, 4.4, tx, BASE_Y, tz), m);
+    bucket.add('roof_tile', pyramidRoofGeom(4.4, 4.4, 5.2, tx, BASE_Y + 21, tz, 0.35), m);
+    bucket.add('dark_metal', boxC(1.8, 2.2, 0.16, tx, BASE_Y + 17, tz + 2.3), m);
+    bucket.add('red_beacon', boxBase(0.5, 0.5, 0.5, tx, BASE_Y + 25.6, tz), m);
+    ctx.addCollider(tx - 2.2, tz - 2.2, tx + 2.2, tz + 2.2, BASE_Y, BASE_Y + 22, 'building');
+    addBuilding(ctx, lod, {
+      x: bx - cw * 0.78, z: bz + cd * 0.1, w: cw * 0.5, d: cd * 0.5, h: 6.5, style: 'brownstone',
+      roof: 'gable', rise: 2.6, roofMat: 'roof_tile', front: 0, details: false,
+    });
+    if (lod === 'high') {
+      // Market stalls with striped awnings on the south edge of the square
+      for (let k = 0; k < 3; k++) {
+        const sx2 = b.cx - lw * 0.28 + k * lw * 0.28;
+        const sz2 = b.lotMaxZ - ld * 0.14;
+        bucket.add('wood', boxBase(2.6, 0.9, 1.5, sx2, BASE_Y, sz2), m);
+        addAwning(bucket, m, 1, sx2, sz2, 2.6, 1.5, BASE_Y + 2.2, 2.8, 1.0, k % 2 === 0 ? 'awning_red' : 'awning_cream');
+        ctx.addCollider(sx2 - 1.4, sz2 - 0.8, sx2 + 1.4, sz2 + 0.8, BASE_Y, BASE_Y + 2.2, 'stall');
+      }
+      addBench(ctx, lod, b.cx - lw * 0.34, b.cz + ld * 0.3, BASE_Y, Math.PI / 2);
+      addCityTree(ctx, lod, b.cx + lw * 0.3, b.cz + ld * 0.3, BASE_Y, 0.95, 9209, true);
+      if (ctx.high) {
+        ctx.high.addExtra({
+          geom: quadVert(9.5, 1.5, bx, BASE_Y + 12.4, bz + cd / 2 + 0.2, 0),
+          mat: signMat('OLD QUARTER', { fg: '#fff3df', accent: '#ffcf6b', sub: 'MARKET SQUARE' }), castShadow: false, receiveShadow: false,
+        });
+        ctx.signsUsed++;
+      }
+    }
+    return;
+  }
+  // Rows of narrow historic houses along the north and south streets around a small mews.
+  const styles = ['brownstone', 'brick_red', 'brick_dark', 'house_cream', 'house_sage', 'deco_stone'];
+  const roofMats = ['roof_tile', 'roof_tile', 'roof_metal'];
+  const rowD = ld * 0.3;
+  const n = lod === 'high' ? 3 : 2;
+  for (let k = 0; k < n; k++) {
+    const rowW = (lw - 6) / n;
+    const cx = b.lotMinX + 3 + rowW * (k + 0.5);
+    const hN = 8 + hash2(b.i * 5 + k, b.j * 3, 9210) * 7;
+    const hS = 8 + hash2(b.i * 7 + k, b.j * 5, 9211) * 8;
+    const shopN = k === 1 && (b.i + b.j) % 2 === 0;
+    const shopS = k === 1 && (b.i + b.j) % 2 === 1;
+    addBuilding(ctx, lod, {
+      x: cx, z: b.lotMinZ + rowD / 2, w: rowW * 0.86, d: rowD, h: hN,
+      style: styles[(b.i + k * 2 + b.j) % styles.length],
+      roof: (b.i + k) % 3 === 0 ? 'pyramid' : 'gable', rise: 2.2 + hash2(b.i + k, b.j, 9212) * 1.4,
+      roofMat: pick(roofMats, hash2(b.i + k, b.j + 2, 9213)),
+      front: 0, chimney: hash2(b.i * 3 + k, b.j, 9214) > 0.5,
+      storefront: shopN, awning: shopN ? 'awning_cream' : undefined,
+      sign: shopN ? pickSign(OLDTOWN_SHOPS, b.i * 5 + b.j * 3 + k) : undefined,
+    });
+    addBuilding(ctx, lod, {
+      x: cx + (rowW * 0.1) * (k % 2 === 0 ? -1 : 1), z: b.lotMaxZ - rowD / 2, w: rowW * 0.86, d: rowD, h: hS,
+      style: styles[(b.i + k + b.j * 2 + 2) % styles.length],
+      roof: (b.i + k + 1) % 3 === 0 ? 'pyramid' : 'gable', rise: 2.2 + hash2(b.i, b.j + k, 9216) * 1.4,
+      roofMat: pick(roofMats, hash2(b.i + k + 1, b.j + 3, 9217)),
+      front: 1, chimney: hash2(b.i, b.j * 3 + k, 9218) > 0.5,
+      storefront: shopS, awning: shopS ? 'awning_green' : undefined,
+      sign: shopS ? pickSign(OLDTOWN_SHOPS, b.i * 7 + b.j + k) : undefined,
+    });
+  }
+  // Mews: shared well, gas lamp and plane trees between the two rows
+  if (lod === 'high') {
+    bucket.add('deco_stone', cylBase(1.4, 1.6, 0.9, 12, b.cx, BASE_Y, b.cz), m);
+    bucket.add('wood_dark', boxBase(2.4, 0.16, 0.16, b.cx, BASE_Y + 2.3, b.cz), m);
+    for (const sx of [-1, 1]) bucket.add('wood_dark', boxBase(0.16, 2.3, 0.16, b.cx + sx * 1.1, BASE_Y, b.cz), m);
+    ctx.addCollider(b.cx - 1.6, b.cz - 1.6, b.cx + 1.6, b.cz + 1.6, BASE_Y, BASE_Y + 2.4, 'well');
+    addStreetLamp(ctx, lod, b.cx - lw * 0.28, b.cz + 2.5, BASE_Y, 1, 0, 0xffcf8a);
+    addCityTree(ctx, lod, b.cx + lw * 0.3, b.cz - 2.5, BASE_Y, 0.85, 9220, true);
+    addCityTree(ctx, lod, b.cx - lw * 0.3, b.cz - 2.5, BASE_Y, 0.8, 9221, false);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Larkfield Campus: hospital and university
+// ---------------------------------------------------------------------------
+
+function buildLarkfieldBlock(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod): void {
+  const m = ctx.mats;
+  const bucket = ctx.bucket(lod);
+  const lw = b.lotMaxX - b.lotMinX, ld = b.lotMaxZ - b.lotMinZ;
+  const r = hash2(b.i, b.j, 9301), r2 = hash2(b.i, b.j, 9302);
+  bucket.add('lawn', planeTop(lw, ld, b.cx, BASE_Y + 0.008, b.cz, 6, 6), m);
+  // Cross paths through the green
+  bucket.add('park_path', planeTop(lw, 3.2, b.cx, BASE_Y + 0.022, b.cz, 3, 3), m);
+  bucket.add('park_path', planeTop(3.2, ld, b.cx, BASE_Y + 0.025, b.cz, 3, 3), m);
+  if (CAMPUS_LANDMARKS.has(`${b.i},${b.j}`)) {
+    if (`${b.i},${b.j}` === '38,7') {
+      // St. Orra Memorial Hospital: main block, bed wings, canopy, helipad, ambulance bay
+      const w = lw * 0.6, d = ld * 0.44, h = 30;
+      const mz = b.cz - ld * 0.1;
+      addBuilding(ctx, lod, { x: b.cx, z: mz, w, d, h, style: 'deco_stone', front: 1, details: true });
+      addBuilding(ctx, lod, { x: b.cx - w / 2 - lw * 0.09, z: mz + ld * 0.02, w: lw * 0.18, d: d * 0.68, h: 16, style: 'concrete', noCollider: true, details: false, front: 0 });
+      addBuilding(ctx, lod, { x: b.cx + w / 2 + lw * 0.09, z: mz + ld * 0.02, w: lw * 0.18, d: d * 0.68, h: 16, style: 'concrete', noCollider: true, details: false, front: 0 });
+      bucket.add('white_trim', boxBase(14, 0.5, 6.5, b.cx, BASE_Y + 4.6, mz + d / 2 + 2.8), m);
+      for (const sx of [-5.6, 5.6]) bucket.add('white_trim', cylBase(0.28, 0.3, 4.6, 8, b.cx + sx, BASE_Y, mz + d / 2 + 4.8), m);
+      if (lod === 'high') {
+        ctx.high?.addMat(neonMat('#ff5b4a'), boxBase(1.6, 1.6, 0.2, b.cx, BASE_Y + 9.6, mz + d / 2 + 0.2));
+        if (ctx.high) {
+          ctx.high.addExtra({
+            geom: quadVert(16, 2.4, b.cx, BASE_Y + 8.4, mz + d / 2 + 0.25, 0),
+            mat: signMat('ST. ORRA MEMORIAL', { fg: '#fff3df', accent: '#ff5b4a', sub: 'HOSPITAL • EMERGENCY' }), castShadow: false, receiveShadow: false,
+          });
+          ctx.signsUsed++;
+        }
+        // Helipad on the roof
+        bucket.add('concrete_dark', planeTop(16, 16, b.cx, BASE_Y + h + 0.02, mz, 4, 4), m);
+        bucket.add('marking_yellow', flatMark(b.cx - 3.2, mz - 1.2, b.cx + 3.2, mz - 1.2, 0.5, BASE_Y + h + 0.06), m);
+        bucket.add('marking_yellow', flatMark(b.cx - 3.2, mz - 1.2, b.cx - 3.2, mz + 1.2, 0.45, BASE_Y + h + 0.06), m);
+        bucket.add('marking_yellow', flatMark(b.cx + 3.2, mz - 1.2, b.cx + 3.2, mz + 1.2, 0.45, BASE_Y + h + 0.06), m);
+      }
+      // Ambulance bay
+      bucket.add('parking_concrete', planeTop(lw * 0.6, 10, b.cx, BASE_Y + 0.03, b.cz + ld * 0.36, 4, 4), m);
+      for (let k = 0; k < 4; k++) {
+        const lx = b.cx - lw * 0.26 + k * (lw * 0.52) / 3;
+        bucket.add('marking_white', flatMark(lx, b.cz + ld * 0.36 - 4, lx, b.cz + ld * 0.36 + 4, 0.14, BASE_Y + 0.05), m);
+      }
+    } else {
+      // Larkfield University: columned hall, wings and a quad
+      const w = lw * 0.58, d = ld * 0.38, h = 20;
+      const mz = b.cz - ld * 0.08;
+      addBuilding(ctx, lod, { x: b.cx, z: mz, w, d, h, style: 'brick_red', front: 1, details: true });
+      addBuilding(ctx, lod, { x: b.cx, z: mz + d / 2 + 3, w: w * 0.56, d: 5.5, h: 5.5, style: 'deco_stone', noCollider: true, details: false, front: 1 });
+      if (lod === 'high') {
+        for (let k = 0; k < 6; k++) {
+          const cxp = b.cx - w * 0.24 + k * (w * 0.48) / 5;
+          bucket.add('white_trim', cylBase(0.52, 0.6, 9.5, 10, cxp, BASE_Y, mz + d / 2 + 5.1), m);
+        }
+        bucket.add('deco_stone', boxBase(w * 0.62, 1.1, 6.4, b.cx, BASE_Y + 9.5, mz + d / 2 + 3.2), m);
+        if (ctx.high) {
+          ctx.high.addExtra({
+            geom: quadVert(17, 2.2, b.cx, BASE_Y + 21.4, mz + d / 2 + 0.25, 0),
+            mat: signMat('LARKFIELD UNIVERSITY', { fg: '#fff3df', accent: '#ffcf6b', sub: 'FOUNDED 1901' }), castShadow: false, receiveShadow: false,
+          });
+          ctx.signsUsed++;
+        }
+        for (let k = 0; k < 4; k++) addCityTree(ctx, lod, b.cx - lw * 0.3 + k * lw * 0.2, b.cz + ld * 0.33, BASE_Y + 0.02, 0.95, 9360 + k, false);
+      }
+    }
+    return;
+  }
+  if (r < 0.24) {
+    // Sports field with an oval track
+    bucket.add('field_green', planeTop(lw * 0.62, ld * 0.46, b.cx, BASE_Y + 0.03, b.cz, 12, 12), m);
+    if (lod === 'high') {
+      const trx = lw * 0.35, trz = ld * 0.28;
+      for (let k = 0; k < 24; k++) {
+        const a0 = (k / 24) * Math.PI * 2, a1 = ((k + 1) / 24) * Math.PI * 2;
+        bucket.add('marking_white', flatMark(b.cx + Math.cos(a0) * trx, b.cz + Math.sin(a0) * trz, b.cx + Math.cos(a1) * trx, b.cz + Math.sin(a1) * trz, 0.3, BASE_Y + 0.045), m);
+      }
+    }
+    addCityTree(ctx, lod, b.lotMinX + 10, b.lotMinZ + 10, BASE_Y + 0.02, 0.95, 9304, true);
+    addCityTree(ctx, lod, b.lotMaxX - 10, b.lotMaxZ - 10, BASE_Y + 0.02, 0.95, 9305, true);
+    return;
+  }
+  if (r < 0.52) {
+    // Lecture hall and dormitory pair
+    addBuilding(ctx, lod, { x: b.lotMinX + lw * 0.34, z: b.lotMinZ + ld * 0.28, w: lw * 0.48, d: ld * 0.32, h: 13 + r2 * 12, style: 'brick_red', front: 0, details: true });
+    addBuilding(ctx, lod, { x: b.lotMaxX - lw * 0.32, z: b.lotMaxZ - ld * 0.28, w: lw * 0.46, d: ld * 0.32, h: 12 + r2 * 14, style: pick(['concrete', 'deco_stone', 'brick_dark'] as const, r2), front: 1, details: true });
+    addCityTree(ctx, lod, b.cx - 8, b.cz + 6, BASE_Y + 0.02, 0.95, 9306, true);
+    addCityTree(ctx, lod, b.cx + 10, b.cz - 4, BASE_Y + 0.02, 0.9, 9307, false);
+    if (lod === 'high') {
+      for (let k = 0; k < 3; k++) addBench(ctx, lod, b.cx - 10 + k * 10, b.cz, BASE_Y + 0.02, Math.PI / 2);
+    }
+    return;
+  }
+  // Campus green: trees, benches and a small pavilion
+  const treeN = lod === 'high' ? 8 : 4;
+  for (let k = 0; k < treeN; k++) {
+    const qx = hash2(b.i * 3 + k, b.j * 5, 9310), qz = hash2(b.i * 7 + k, b.j * 3, 9311);
+    const tx = lerp(b.lotMinX + 10, b.lotMaxX - 10, qx);
+    const tz = lerp(b.lotMinZ + 10, b.lotMaxZ - 10, qz);
+    addCityTree(ctx, lod, tx, tz, BASE_Y + 0.02, 0.9 + qx * 0.4, 9320 + k, k < 3);
+  }
+  if (lod === 'high') {
+    for (let k = 0; k < 4; k++) {
+      const sx2 = b.cx + (k % 2 === 0 ? -1 : 1) * 5.2;
+      const sz2 = b.cz + (k < 2 ? -5.5 : 5.5);
+      addBench(ctx, lod, sx2, sz2, BASE_Y + 0.03, k < 2 ? 0 : Math.PI);
+    }
+    bucket.add('deco_stone', cylBase(2.6, 2.8, 0.4, 12, b.cx, BASE_Y, b.cz), m);
+    for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * Math.PI * 2 + Math.PI / 4;
+      bucket.add('white_trim', cylBase(0.16, 0.18, 3.1, 8, b.cx + Math.cos(a) * 2.0, BASE_Y + 0.4, b.cz + Math.sin(a) * 2.0), m);
+    }
+    bucket.add('roof_tile', new THREE.ConeGeometry(3.2, 1.5, 12).toNonIndexed().translate(b.cx, BASE_Y + 4.2, b.cz), m);
+  }
+}
+
 function buildNormalBlock(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod, district: District): void {
   switch (district) {
     case 'downtown': buildDowntownBlock(ctx, b, lod); break;
@@ -1234,6 +1930,9 @@ function buildNormalBlock(ctx: ChunkBuildContext, b: BlockBounds, lod: Lod, dist
     case 'vesper': buildVesperBlock(ctx, b, lod); break;
     case 'foundry': buildFoundryBlock(ctx, b, lod); break;
     case 'harbor': buildHarborBlock(ctx, b, lod); break;
+    case 'cinder': buildCinderBlock(ctx, b, lod); break;
+    case 'oldtown': buildOldtownBlock(ctx, b, lod); break;
+    case 'larkfield': buildLarkfieldBlock(ctx, b, lod); break;
   }
 }
 
