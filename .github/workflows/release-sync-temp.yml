@@ -24,9 +24,9 @@ jobs:
           git fetch origin main
           SRC=$(git rev-parse HEAD)
           git checkout -B main origin/main
-          git rm -rq --ignore-unmatch .
+          git rm -rq -f --ignore-unmatch .
           git checkout "$SRC" -- .
-          git rm -q --ignore-unmatch .github/workflows/release-sync-temp.yml .github/workflows/sync-wf-temp.yml
+          rm -f .github/workflows/release-sync-temp.yml .github/workflows/sync-wf-temp.yml
           git add -A
           if git diff --cached --quiet; then
             echo "main already matches snapshot"
