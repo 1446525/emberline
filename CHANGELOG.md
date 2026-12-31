@@ -14,6 +14,12 @@
 - **Build on `main`:** `ShaderTypes.swift` now imports Metal, fixing `cannot find type 'MTLCommandBuffer' in scope` introduced by the frame-presentation merge.
 - **Version:** set to 0.6.0 (build 3).
 
+### Verified
+
+- GitHub Actions `iOS Native` run 52917384396 on `main` commit `3470df12`: Swift core tests passed; the Simulator app build (shaders and app) succeeded; the device build (arm64, unsigned) succeeded; release `v0.6.0` was published.
+- IPA `Emberline-native-unsigned.ipa` (95,553,164 bytes, SHA-256 `ed0a55d4e6ff3206f1f0c84586b5ae38c5bfdb869100a5ad54f823b28e52e964`) matches the release `.sha256` file and passes the ZIP integrity test; `Info.plist` reports version 0.6.0 (build 3); the bundle contains the compiled `pipersr_2x.mlmodelc` (with `PiperSR-LICENSE.txt`) and all seven RIFE `.mlmodelc` packages.
+- Not verified: runtime behaviour on an iPhone (model inference, latency, image quality, thermal behaviour); the Simulator disables the Core ML model, so only compilation and the fallback path are checked there.
+
 ### Not verified / limits
 
 - No iPhone 16e was available: PiperSR inference latency, frame rate, image quality, thermals and memory were not measured on hardware. The model author's M2 Max ANE numbers are 22.5 ms (640×360), 32.7 ms (854×480) and 71.6 ms (1280×720); the A18 is expected to be slower, so the 1280×720 tier is likely below 30 fps and automatic quality lowers tiers above ≈40 ms.
