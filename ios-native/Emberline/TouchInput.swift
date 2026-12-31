@@ -93,11 +93,13 @@ final class InputState {
         var g = GameInput()
         let pm = padMove
         g.move = (pm.x * pm.x + pm.y * pm.y > 0.03) ? pm : touchMove
-        // Stick look: convert deflection to "points" so GameSession applies the same sensitivity.
-        let dirPerPoint: Float = 0.0034
-        let stickPoints = settings.stickLookPoints(x: padLook.x, dt: dt) * (settings.touchLookScale / dirPerPoint)
-        let stickPointsY = settings.stickLookSpeed * dt / dirPerPoint
-        g.look = SIMD2<Float>(touchLook.x + stickPoints, touchLook.y + padLook.y * stickPointsY)
+        // Stick look: convert deflection to look points (1 point = touchLookScale radians) so
+        // GameSession applies the same sensitivity as the touch drag pad. Right stick right is
+        // positive x; right stick up is positive y, while touch points grow downward.
+        let pointsPerRadian = 1.0 / max(settings.touchLookScale, 0.0001)
+        let stickX = padLook.x * settings.stickLookSpeed * dt * pointsPerRadian
+        let stickY = padLook.y * settings.stickLookSpeed * dt * pointsPerRadian
+        g.look = SIMD2<Float>(touchLook.x + stickX, touchLook.y - stickY)
         g.r2 = max(held.contains(.r2) ? 1 : 0, padR2)
         g.l2 = max(held.contains(.l2) ? 1 : 0, padL2)
         g.held = held.union(padHeld)
@@ -111,7 +113,10 @@ final class InputState {
 
 /// Persists the control settings in UserDefaults.
 enum ControlSettingsStore {
-    private static let key = "emberline.controlSettings.v1"
+    // v2: faster look defaults and the new AI upscaling / frame generation fields. Older v1
+    // data is ignored so existing installs pick up the corrected controls and new defaults.
+    private static let key = "emberline.controlSettings.v2"
+    private static let legacyKey = "emberline.controlSettings.v1"
 
     static func load() -> ControlSettings {
         guard let data = UserDefaults.standard.data(forKey: key),
@@ -124,6 +129,7 @@ enum ControlSettingsStore {
     static func save(_ settings: ControlSettings) {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: key)
+            UserDefaults.standard.removeObject(forKey: legacyKey)
         }
     }
 }
@@ -136,6 +142,8 @@ final class HudModel: ObservableObject {
     @Published var fps = 0
     @Published var info = HudInfo()
     @Published var errorMessage: String?
+    /// Active upscaling backend and resolutions, filled in by the engine (for the settings panel).
+    @Published var graphicsStatus = ""
     @Published var settings: ControlSettings {
         didSet {
             if settings != oldValue { ControlSettingsStore.save(settings) }

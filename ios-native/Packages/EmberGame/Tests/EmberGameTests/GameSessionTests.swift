@@ -324,6 +324,7 @@ final class GameSessionTests: XCTestCase {
         let base = yawAfter { _ in }
         let fast = yawAfter { $0.lookSensitivity = 2.0 }
         let slow = yawAfter { $0.lookSensitivity = 0.5 }
+        XCTAssertLessThan(base, 0, "a rightward look must turn the camera right (yaw decreases)")
         XCTAssertEqual(fast, base * 2, accuracy: 0.0001)
         XCTAssertEqual(slow, base * 0.5, accuracy: 0.0001)
 
@@ -340,19 +341,56 @@ final class GameSessionTests: XCTestCase {
         }
         let hipPitch = pitchAfter({ _ in }, aim: false)
         let aimPitch = pitchAfter({ $0.aimSensitivity = 0.5 }, aim: true)
+        XCTAssertGreaterThan(hipPitch, 0, "an upward look (negative look.y) must look up (pitch increases)")
         XCTAssertEqual(aimPitch, hipPitch * 0.5, accuracy: 0.0001)
         let inverted = pitchAfter({ $0.invertY = true }, aim: false)
         XCTAssertEqual(inverted, -hipPitch, accuracy: 0.0001)
+
+        // Driving: a rightward look turns the chase camera right (camera yaw decreases).
+        func driveYawAfter(_ lookX: Float) -> Float {
+            let s = GameSession(city: city)
+            s.mode = .driving(0)
+            s.vehicles[0].x = 0
+            s.vehicles[0].z = 60
+            s.vehicles[0].heading = 0
+            var inp = GameInput()
+            inp.look = SIMD2<Float>(lookX, 0)
+            s.update(input: inp, dt: step)
+            return s.camera.yaw - s.vehicles[0].heading
+        }
+        XCTAssertLessThan(driveYawAfter(40), -0.05, "rightward look must turn the driving camera right")
+        XCTAssertGreaterThan(driveYawAfter(-40), 0.05)
+
+        // The faster touch and stick defaults give a noticeable camera turn per swipe.
+        var defaults = ControlSettings()
+        XCTAssertGreaterThanOrEqual(defaults.touchLookScale, 0.0055)
+        XCTAssertGreaterThanOrEqual(defaults.stickLookSpeed, 4.0)
+        XCTAssertTrue(defaults.aiUpscale4K)
+        XCTAssertFalse(defaults.frameGeneration)
+        XCTAssertEqual(defaults.frameGenRate, 2)
+
         // Out-of-range values are clamped.
         var c = ControlSettings(); c.lookSensitivity = 99; c.aimSensitivity = 0; c.steerSensitivity = -3
+        c.touchLookScale = 1; c.stickLookSpeed = 99; c.frameGenRate = 99
         let clamped = c.clamped()
         XCTAssertEqual(clamped.lookSensitivity, 3.0)
         XCTAssertEqual(clamped.aimSensitivity, 0.2)
         XCTAssertEqual(clamped.steerSensitivity, 0.4)
-        // Settings survive a JSON round trip (they are stored in UserDefaults).
-        let data = try! JSONEncoder().encode(clamped)
+        XCTAssertEqual(clamped.touchLookScale, 0.02)
+        XCTAssertEqual(clamped.stickLookSpeed, 8.0)
+        XCTAssertEqual(clamped.frameGenRate, 4)
+        c.frameGenRate = 0
+        XCTAssertEqual(c.clamped().frameGenRate, 2)
+        defaults.frameGeneration = true
+        defaults.frameGenRate = 4
+        defaults.aiUpscale4K = false
+        // Settings (including the graphics/AI options) survive a JSON round trip.
+        let data = try! JSONEncoder().encode(defaults)
         let decoded = try! JSONDecoder().decode(ControlSettings.self, from: data)
-        XCTAssertEqual(decoded, clamped)
+        XCTAssertEqual(decoded, defaults)
+        let data2 = try! JSONEncoder().encode(clamped)
+        let decoded2 = try! JSONDecoder().decode(ControlSettings.self, from: data2)
+        XCTAssertEqual(decoded2, clamped)
     }
 
     func testSteerSensitivityWhenDriving() {

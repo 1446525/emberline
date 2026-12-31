@@ -566,3 +566,32 @@ fragment float4 ember_bloom_composite(PostOut in [[stage_in]],
     color = ember_aces(color);
     return float4(color, 1.0);
 }
+
+// ===== AI upscale / present =====
+
+// Final copy from the 4K-class output texture into the drawable (linear filtered).
+fragment float4 ember_upscale_present(PostOut in [[stage_in]],
+                                      texture2d<float> srcTex [[texture(0)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float3 c = srcTex.sample(s, in.uv).rgb;
+    return float4(c, 1.0);
+}
+
+// GPU fallback when MetalFX is unavailable (for example in the Simulator): sharpening upscale
+// from the reduced render resolution to the 4K-class output texture.
+fragment float4 ember_upscale_sharpen(PostOut in [[stage_in]],
+                                      texture2d<float> srcTex [[texture(0)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float2 texel = 1.0 / float2(float(srcTex.get_width()), float(srcTex.get_height()));
+    float3 c = srcTex.sample(s, in.uv).rgb;
+    float3 up = srcTex.sample(s, in.uv + float2(0.0, -texel.y)).rgb;
+    float3 down = srcTex.sample(s, in.uv + float2(0.0, texel.y)).rgb;
+    float3 left = srcTex.sample(s, in.uv + float2(-texel.x, 0.0)).rgb;
+    float3 right = srcTex.sample(s, in.uv + float2(texel.x, 0.0)).rgb;
+    float3 blur = (up + down + left + right) * 0.25;
+    float3 sharp = c + (c - blur) * 0.7;
+    // Soft ceiling: keeps sharpening halos from clipping to solid white.
+    float peak = max(max(sharp.r, sharp.g), sharp.b);
+    sharp = sharp / (1.0 + max(peak - 1.0, 0.0) * 0.35);
+    return float4(clamp(sharp, 0.0, 1.0), 1.0);
+}

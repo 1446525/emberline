@@ -178,9 +178,10 @@ public final class GameSession {
     }
 
     private func updateOnFoot(input: GameInput, dt: Float) {
-        // Look.
+        // Look. One look point always equals `touchLookScale` radians (touch drag and right stick).
         let aiming = input.l2 > 0.35
-        let lookScale = settings.lookSensitivity * (aiming ? settings.aimSensitivity : 1)
+        let baseLookScale = settings.touchLookScale / max(player.lookSensitivity, 0.0001)
+        let lookScale = settings.lookSensitivity * (aiming ? settings.aimSensitivity : 1) * baseLookScale
         let dy = settings.invertY ? -input.look.y : input.look.y
         if input.look.x != 0 || dy != 0 {
             player.addLook(dx: input.look.x, dy: dy, scale: lookScale)
@@ -372,10 +373,11 @@ public final class GameSession {
         guard vehicles.indices.contains(index) else { mode = .onFoot; return }
         let v = vehicles[index]
 
-        // Look around the car (orbit offset) and pitch.
+        // Look around the car (orbit offset) and pitch. A rightward drag / right stick turns
+        // the view right, which decreases the camera yaw.
         let lookScale = settings.lookSensitivity
         if input.look.x != 0 {
-            orbitOffset += input.look.x * settings.touchLookScale * lookScale
+            orbitOffset -= input.look.x * settings.touchLookScale * lookScale
             orbitOffset = clamp(orbitOffset, -2.9, 2.9)
         }
         let dy = settings.invertY ? -input.look.y : input.look.y

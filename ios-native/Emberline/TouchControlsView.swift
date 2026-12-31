@@ -92,7 +92,8 @@ private struct JoystickPad: View {
     let input: InputState
     @State private var anchor: CGPoint?
     @State private var knob: CGSize = .zero
-    private let radius: CGFloat = 62
+    // Smaller radius: full run speed is reached with less thumb travel.
+    private let radius: CGFloat = 48
 
     var body: some View {
         GeometryReader { geo in
@@ -105,7 +106,7 @@ private struct JoystickPad: View {
                         .position(a)
                     Circle()
                         .fill(Color(red: 1.0, green: 0.54, blue: 0.16).opacity(0.88))
-                        .frame(width: 52, height: 52)
+                        .frame(width: 46, height: 46)
                         .position(x: a.x + knob.width, y: a.y + knob.height)
                 } else {
                     Circle()

@@ -41,12 +41,12 @@ public struct CameraState: Equatable {
 public final class PlayerController {
     public var state: PlayerState
 
-    // Tuning. Faster acceleration/deceleration than milestone 1 for a tighter feel.
+    // Tuning. Fast acceleration/deceleration for a tight, responsive feel.
     public var walkSpeed: Float = 4.2
     public var sprintSpeed: Float = 7.4
     public var aimSpeed: Float = 2.4
-    public var groundAccel: Float = 42
-    public var groundDecel: Float = 36
+    public var groundAccel: Float = 55
+    public var groundDecel: Float = 48
     public var airControl: Float = 9
     public var jumpSpeed: Float = 5.5
     public var gravity: Float = 16.0
@@ -69,10 +69,12 @@ public final class PlayerController {
     }
 
     /// Look input in "points" (see ControlSettings). Sensitivity is applied by the caller
-    /// through `lookScale`; by default the raw PlayerController sensitivity is used.
+    /// through `scale`; by default the raw PlayerController sensitivity is used.
+    /// Positive dx looks right and positive dy looks down (same as a finger drag on a touch pad).
     public func addLook(dx: Float, dy: Float, scale: Float = 1) {
-        // Positive dx turns right (clockwise seen from above).
-        state.yaw += dx * lookSensitivity * scale
+        // Forward is (sin yaw, 0, cos yaw), so increasing yaw turns the camera left in this
+        // world (at yaw 0 the camera's right is -X). A rightward drag must decrease yaw.
+        state.yaw -= dx * lookSensitivity * scale
         state.pitch = clamp(state.pitch - dy * lookSensitivity * scale, minPitch, maxPitch)
     }
 

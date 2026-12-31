@@ -135,7 +135,7 @@ public enum VehiclePhysics {
         vf += a * dt
 
         // Steering (positive input = right, which decreases heading).
-        v.steer += (clamp(c.steer, -1, 1) - v.steer) * min(1, dt * 6.5)
+        v.steer += (clamp(c.steer, -1, 1) - v.steer) * min(1, dt * 12.0)
         let speedFactor = clamp(abs(vf) / 5.0, 0, 1)
         let steerReduce = 1 / (1 + abs(vf) * 0.038)
         let drifting = c.handbrake && abs(vf) > 4.5

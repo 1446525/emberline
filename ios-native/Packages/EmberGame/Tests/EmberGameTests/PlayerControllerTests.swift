@@ -69,8 +69,10 @@ final class PlayerControllerTests: XCTestCase {
 
     func testLookClampsPitch() {
         let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
+        // A rightward drag (positive dx) turns the camera right: yaw decreases.
         p.addLook(dx: 100, dy: 0)
-        XCTAssertEqual(p.state.yaw, 100 * p.lookSensitivity, accuracy: 0.0001)
+        XCTAssertEqual(p.state.yaw, -100 * p.lookSensitivity, accuracy: 0.0001)
+        // Dragging up (negative dy) looks up (pitch increases); dragging down looks down.
         p.addLook(dx: 0, dy: -100000)
         XCTAssertEqual(p.state.pitch, p.maxPitch)
         p.addLook(dx: 0, dy: 100000)
@@ -78,7 +80,7 @@ final class PlayerControllerTests: XCTestCase {
         // A scale of 2 doubles the look speed (used for the sensitivity setting).
         let q = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
         q.addLook(dx: 50, dy: 0, scale: 2)
-        XCTAssertEqual(q.state.yaw, 2 * 50 * q.lookSensitivity, accuracy: 0.0001)
+        XCTAssertEqual(q.state.yaw, -2 * 50 * q.lookSensitivity, accuracy: 0.0001)
     }
 
     func testJumpAndLand() {
