@@ -38,6 +38,14 @@ public struct VehicleSnapshot {
     public var emergency: Bool
     public var flash: Bool
     public var isPlayerDriven: Bool
+    /// Wheel rotation (radians), front wheel steer angle (radians), body damage and grime (0...1).
+    public var wheelSpin: Float = 0
+    public var steerAngle: Float = 0
+    public var damage: Float = 0
+    public var dirt: Float = 0
+    public var speed: Float = 0
+    /// Stable id for per-vehicle effects.
+    public var id: Int = 0
 }
 
 public struct CharacterSnapshot {
@@ -80,7 +88,13 @@ public final class GameSession {
     private var rng = Mulberry32(seed: 90417)
     private var pedLoopLengths: [Float] = []
 
-    public init(city: CityModel, settings: ControlSettings = .defaults) {
+    /// Ambient traffic agents keyed by index into `vehicles`.
+    public private(set) var traffic: [Int: TrafficAgent] = [:]
+    public var trafficCount: Int { traffic.count }
+    private var trafficRoutes: TrafficRoutes
+
+    public init(city: CityModel, settings: ControlSettings = .defaults, trafficCars: Int = 34, pedestrians: Int = 96) {
+        self.trafficRoutes = TrafficRoutes(city: city)
         self.city = city
         self.settings = settings.clamped()
         self.player = PlayerController(position: city.spawn, yaw: FixedCityConfig.spawn.heading)
@@ -92,18 +106,40 @@ public final class GameSession {
         for (i, slot) in city.parking.enumerated() {
             fleet.append(VehicleEntity(id: i + 1, specIndex: slot.vehicle, colorIndex: slot.color, x: slot.x, z: slot.z, heading: slot.yaw))
         }
+        // Ambient traffic spread over every road, both directions, outer and inner lanes.
+        let civilian = VehicleCatalog.all.indices.filter { !VehicleCatalog.all[$0].isEmergency && VehicleCatalog.all[$0].kind != .bus }
+        var agents: [Int: TrafficAgent] = [:]
+        if !city.roads.isEmpty && !civilian.isEmpty {
+            for i in 0..<max(0, trafficCars) {
+                let road = i % city.roads.count
+                let route = trafficRoutes.routes[road]
+                guard route.length > 20 else { continue }
+                let lanes = trafficRoutes.laneOffsets(road: road)
+                let perRoad = max(1, (trafficCars + city.roads.count - 1) / city.roads.count)
+                let slot = i / city.roads.count
+                var s = (Float(slot) + 0.5) / Float(perRoad) * route.length + rng.range(-6, 6)
+                if !route.closed { s = min(max(s, 8), route.length - 8) }
+                let agent = TrafficAgent(road: road, s: s, direction: slot % 2 == 0 ? 1 : -1,
+                                         laneOffset: lanes[(slot / 2) % lanes.count], cruise: rng.range(8.5, 13.5))
+                let pose = trafficRoutes.pose(agent)
+                let spec = civilian[(i * 5 + 1) % civilian.count]
+                agents[fleet.count] = agent
+                fleet.append(VehicleEntity(id: 1000 + i, specIndex: spec, colorIndex: (i * 3) % 7, x: pose.x, z: pose.z, heading: pose.heading))
+            }
+        }
+        self.traffic = agents
         self.vehicles = fleet
 
-        // Pedestrians: 56 people spread over the 14 fixed sidewalk loops, bodies 1...15.
+        // Pedestrians: `pedestrians` people spread over the 14 fixed sidewalk loops, bodies 1...15.
         self.pedLoopLengths = city.walkLoops.map { PedestrianSim.loopLength($0) }
         var people: [Pedestrian] = []
         let bodyCount = characterBodies.count
-        for i in 0..<56 {
+        for i in 0..<max(0, pedestrians) {
             let loopIndex = i % city.walkLoops.count
             let loop = city.walkLoops[loopIndex]
             let total = pedLoopLengths[loopIndex]
             let body = 1 + ((i * 7 + 3) % (bodyCount - 1))
-            let dist = (Float(i) / Float(max(1, (56 / city.walkLoops.count))) * total + rng.range(0, 12)).truncatingRemainder(dividingBy: total)
+            let dist = (Float(i) / Float(max(1, (max(1, pedestrians) / city.walkLoops.count))) * total + rng.range(0, 12)).truncatingRemainder(dividingBy: total)
             let dir = i % 2 == 0 ? 1 : -1
             let speed = rng.range(1.05, 1.55)
             let p = PedestrianSim.point(on: loop, distance: dist)
@@ -163,6 +199,8 @@ public final class GameSession {
             updateDriving(index: index, input: input, dt: dt)
         }
 
+        // Ambient traffic drives its lanes.
+        stepTraffic(dt: dt)
         // Cars left rolling (stepped out at speed) coast to a stop with the handbrake on.
         coastFreeVehicles(dt: dt)
 
@@ -419,9 +457,64 @@ public final class GameSession {
 
     /// Cars without a driver that still move (left at speed) keep rolling with the handbrake on
     /// until they stop, and can still knock pedestrians down on the way.
+    private func stepTraffic(dt: Float) {
+        guard !traffic.isEmpty else { return }
+        // Obstacles: every vehicle plus the player on foot.
+        var obstacles: [(x: Float, z: Float, radius: Float)] = vehicles.map { ($0.x, $0.z, $0.spec.length * 0.5) }
+        if isOnFoot { obstacles.append((player.state.position.x, player.state.position.z, 0.6)) }
+        for p in peds where !p.down { obstacles.append((p.x, p.z, 0.5)) }
+        let eye = camera.eye
+        for (index, var agent) in traffic {
+            var v = vehicles[index]
+            // A hard hit (or the player bumping it hard) turns the car into a free physics car.
+            if v.impact > 0.35 || v.health <= 0 {
+                traffic[index] = nil
+                continue
+            }
+            let lookahead = 8 + abs(v.speed) * 1.6
+            // Exclude self from the obstacle list by skipping zero-distance entries.
+            let gap = TrafficAI.gapAhead(x: v.x, z: v.z, heading: v.heading, obstacles: obstacles.enumerated().filter { $0.offset != index }.map { $0.element }, lookahead: lookahead)
+            let target = TrafficAI.targetSpeed(cruise: agent.cruise, gap: gap)
+            let accel: Float = target > v.speed ? 2.6 : 7.5
+            let newSpeed = v.speed + clamp(target - v.speed, -accel * dt, accel * dt)
+            v.braking = newSpeed < v.speed - 0.01 || newSpeed < 0.3
+            TrafficAI.advance(&agent, speed: max(0, newSpeed), dt: dt, routes: trafficRoutes)
+            // Recycle cars that drift far from the camera to a road point ahead-ish of the player.
+            let dx = v.x - eye.x, dz = v.z - eye.z
+            if dx * dx + dz * dz > 330 * 330 {
+                let road = Int(rng.next() * Float(trafficRoutes.routes.count)) % trafficRoutes.routes.count
+                let route = trafficRoutes.routes[road]
+                var best = agent.s, bestScore = Float.greatestFiniteMagnitude
+                for k in 0..<12 {
+                    let s = route.length * (Float(k) + rng.next()) / 12
+                    let p = trafficRoutes.sample(road: road, s: s).point
+                    let d = ((p.x - eye.x) * (p.x - eye.x) + (p.y - eye.z) * (p.y - eye.z)).squareRoot()
+                    let score = abs(d - 180)
+                    if score < bestScore { bestScore = score; best = s }
+                }
+                agent.road = road
+                agent.s = route.closed ? best : min(max(best, 8), route.length - 8)
+                agent.laneOffset = trafficRoutes.laneOffsets(road: road)[0]
+            }
+            let pose = trafficRoutes.pose(agent)
+            // Smooth the heading change so U-turns and corners do not snap.
+            var dh = pose.heading - v.heading
+            while dh > Float.pi { dh -= 2 * Float.pi }
+            while dh < -Float.pi { dh += 2 * Float.pi }
+            v.steer = clamp(dh * 2.5, -1, 1)
+            v.heading += dh * min(1, dt * 8)
+            v.x = pose.x; v.z = pose.z
+            v.speed = max(0, newSpeed)
+            v.vx = v.forwardX * v.speed; v.vz = v.forwardZ * v.speed
+            v.wheelSpin = (v.wheelSpin + v.speed * dt / max(0.2, v.spec.wheelRadius)).truncatingRemainder(dividingBy: 2 * Float.pi * 64)
+            vehicles[index] = v
+            traffic[index] = agent
+        }
+    }
+
     private func coastFreeVehicles(dt: Float) {
         var anyMoving = false
-        for i in vehicles.indices where drivingIndex != i {
+        for i in vehicles.indices where drivingIndex != i && traffic[i] == nil {
             let v = vehicles[i]
             guard abs(v.vx) > 0.02 || abs(v.vz) > 0.02 || abs(v.speed) > 0.02 else { continue }
             var c = VehicleControls()
@@ -472,6 +565,7 @@ public final class GameSession {
 
     public func enterVehicle(_ index: Int) {
         guard vehicles.indices.contains(index), isOnFoot else { return }
+        traffic[index] = nil
         vehicles[index].isPlayerDriven = true
         vehicles[index].sirenOn = vehicles[index].spec.isEmergency
         mode = .driving(index)
@@ -549,12 +643,14 @@ public final class GameSession {
                 specIndex: v.specIndex, model: v.modelMatrix, paint: v.paint,
                 brakeLights: v.braking, emergency: emergency,
                 flash: emergency && v.sirenOn && fsin(time * 11) > 0,
-                isPlayerDriven: driven
+                isPlayerDriven: driven,
+                wheelSpin: v.wheelSpin, steerAngle: v.steer * 0.55, damage: v.damage, dirt: v.dirt,
+                speed: v.speed, id: v.id
             ))
         }
 
         // Characters near the camera.
-        let pedCull2 = Float(95 * 95)
+        let pedCull2 = Float(130 * 130)
         for ped in peds {
             let dx = ped.x - cameraEye.x, dz = ped.z - cameraEye.z
             if dx * dx + dz * dz > pedCull2 { continue }

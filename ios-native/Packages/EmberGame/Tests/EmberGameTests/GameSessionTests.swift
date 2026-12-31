@@ -84,9 +84,10 @@ final class GameSessionTests: XCTestCase {
     func testSessionSpawnsFleetAndCrowd() {
         let city = FixedCity.build()
         let s = GameSession(city: city)
-        XCTAssertEqual(s.vehicles.count, city.parking.count)
-        XCTAssertEqual(s.vehicles.count, 51)
-        XCTAssertEqual(s.peds.count, 56)
+        XCTAssertEqual(s.vehicles.count, city.parking.count + s.trafficCount)
+        XCTAssertEqual(s.vehicles.count - s.trafficCount, 51)
+        XCTAssertGreaterThan(s.trafficCount, 20)
+        XCTAssertEqual(s.peds.count, 96)
         XCTAssertTrue(s.isOnFoot)
         XCTAssertEqual(s.player.state.position.x, city.spawn.x, accuracy: 0.01)
         // Pedestrians use the civilian bodies (1...15), walk fixed sidewalks and keep moving.

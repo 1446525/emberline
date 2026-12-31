@@ -52,6 +52,10 @@ public struct VehicleEntity: Equatable {
     /// Suspension spring rates (radians per second).
     public var pitchVel: Float
     public var rollVel: Float
+    /// Accumulated wheel rotation (radians) for the renderer.
+    public var wheelSpin: Float = 0
+    /// Road grime 0...1 (builds up with distance driven).
+    public var dirt: Float = 0
 
     public var spec: VehicleSpec { VehicleCatalog.all[specIndex] }
     public var forwardX: Float { fsin(heading) }
@@ -82,6 +86,12 @@ public struct VehicleEntity: Equatable {
         self.roll = 0
         self.pitchVel = 0
         self.rollVel = 0
+    }
+
+    /// Body damage 0...1 derived from health.
+    public var damage: Float {
+        let maxHealth: Float = spec.isEmergency ? 140 : 100
+        return clamp(1 - health / maxHealth, 0, 1)
     }
 
     public var modelMatrix: Mat4 {
@@ -225,6 +235,8 @@ public enum VehiclePhysics {
             }
         }
         v.impact = max(0, v.impact - dt * 2.5)
+        v.wheelSpin = (v.wheelSpin + v.speed * dt / max(0.2, v.spec.wheelRadius)).truncatingRemainder(dividingBy: 2 * Float.pi * 64)
+        v.dirt = min(1, v.dirt + abs(v.speed) * dt * 0.00004)
     }
 
     /// Vehicle-vs-vehicle collision: each body is the same row of circles used against walls
