@@ -123,6 +123,10 @@ final class PlayerControllerTests: XCTestCase {
         let wall = OBB(x: 0, z: 6, w: 4, d: 4, yaw: Float.pi / 4, height: 10)
         let p = PlayerController(position: Vec3(0, 0, 0), yaw: 0)
         run(p, 3.5, move: SIMD2(0, 1), colliders: [wall])
+        // With the faster ground speed the slide is longer: step along the face for 1.2 s
+        // more (a 45 degree face moves the player sideways as much as forward) so the
+        // sideways slide is clearly past the wall's centre line.
+        run(p, 1.2, move: SIMD2(0, 1), colliders: [wall])
         XCTAssertFalse(wall.contains(x: p.state.position.x, z: p.state.position.z, margin: p.radius - 0.02))
         XCTAssertLessThan(p.state.position.x, -0.5)
     }

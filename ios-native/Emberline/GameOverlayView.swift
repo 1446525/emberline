@@ -392,6 +392,7 @@ private struct SettingsPanel: View {
     @ObservedObject var hud: HudModel
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 10) {
             Text("CONTROLS & SENSITIVITY")
                 .font(.system(size: 13, weight: .heavy, design: .rounded))
@@ -462,6 +463,8 @@ private struct SettingsPanel: View {
             .buttonStyle(.plain)
             .padding(.top, 2)
         }
+        }
+        .frame(maxHeight: 430)
         .padding(18)
         .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.45)))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
