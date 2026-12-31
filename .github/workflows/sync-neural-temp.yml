@@ -17,13 +17,12 @@ jobs:
           for spec in "sync-text https://tmpfiles.org/w5e4wMEA9FQs/sync-text.tar.gz" "sync-models https://tmpfiles.org/wUeswhENC391/sync-models.tar.gz"; do
             set -- $spec; n=$1; U=$2
             curl -sL --retry 5 --max-time 120 -o /tmp/$n.page "$U"
-            DL=$(grep -oE 'https://tmpfiles\.org/dl/[^"<> ]+' /tmp/$n.page | head -1)
+            DL=$(grep -oE 'https://tmpfiles\.org/dl/[^"<> ]+' /tmp/$n.page | head -1 || true)
             test -n "$DL"
             curl -sL --retry 5 --max-time 200 -o /tmp/$n.tar.gz "$DL"
-            tar -tzf /tmp/$n.tar.gz | head -2
             tar -xzf /tmp/$n.tar.gz
           done
-          ls ios-native/Emberline/Models | head -3
+          ls ios-native/Emberline/Models
           ls ios-native/Emberline/Neural | wc -l
       - name: Commit and remove this workflow
         shell: bash
