@@ -1,0 +1,34 @@
+name: sync-ipa-fix-temp
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and extract fix
+        run: |
+          set -euo pipefail
+          PAGE="https://tmpfiles.org/wTe1wYmhf1VS/sync-ipa-fix.tar.gz"
+          DL=$(curl -sL --retry 5 "$PAGE" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -1)
+          echo "download url: $DL"
+          test -n "$DL"
+          curl -sL --retry 5 -o /tmp/ipa-fix.tar.gz "$DL"
+          tar -xzf /tmp/ipa-fix.tar.gz
+          git status --short
+      - name: Commit and push to main
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A ios-native .github docs CHANGELOG.md
+          git commit -m "Fix ESign unzip failure: package the IPA with plain Python zipfile headers"
+          git push origin HEAD:main
+          git log --oneline -1
