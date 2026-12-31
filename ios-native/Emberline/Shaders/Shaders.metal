@@ -632,7 +632,6 @@ kernel void ember_neural_detail(texture2d<float, access::sample> src [[texture(0
     float3 e = src.sample(s, uv + float2(texel.x, 0.0)).rgb;
     float3 laplacian = (n + so + w + e) - 4.0 * c;
     // Coring: ignore detail below a small threshold so noise is not amplified.
-    float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
     float edge = abs(dot(laplacian, float3(0.2126, 0.7152, 0.0722)));
     float core = smoothstep(0.004, 0.03, edge);
     // Limit sharpening so large edges cannot overshoot (clamp to local min/max).
@@ -643,7 +642,6 @@ kernel void ember_neural_detail(texture2d<float, access::sample> src [[texture(0
     // A little lift of local contrast around the mid tones for perceived detail.
     float detail = dot(outC - c, float3(0.2126, 0.7152, 0.0722));
     outC += detail * 0.35 * amount;
-    _ = lum;
     dst.write(float4(max(outC, 0.0), 1.0), gid);
 }
 
