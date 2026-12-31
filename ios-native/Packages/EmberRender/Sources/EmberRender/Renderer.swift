@@ -39,6 +39,8 @@ public final class Renderer {
     private let brightPipeline: MTLRenderPipelineState
     private let blurPipeline: MTLRenderPipelineState
     private let compositePipeline: MTLRenderPipelineState
+    private let neuralResamplePipeline: MTLRenderPipelineState
+    private let neuralPresentPipeline: MTLRenderPipelineState
     private let ssrPipeline: MTLRenderPipelineState
     private let volumetricPipeline: MTLRenderPipelineState
     private let sceneDepthState: MTLDepthStencilState
@@ -47,6 +49,7 @@ public final class Renderer {
     private let shadowTexture: MTLTexture
     private let staticBatches: [(material: SceneMaterial, mesh: StaticMesh)]
     private let drawableFormat: MTLPixelFormat
+    private static let neuralColorFormat: MTLPixelFormat = .rgba16Float
     private let samples: Int
     private let sunDir: Vec3
     private let shadowHalfExtent: Float = 70
@@ -68,6 +71,7 @@ public final class Renderer {
     private var sceneMSAA: MTLTexture?
     private var sceneResolved: MTLTexture?
     private var depthTarget: MTLTexture?
+    private var depthMSAA: MTLTexture?
     private var gbufferMSAA: MTLTexture?
     private var gbufferResolved: MTLTexture?
     private var reflectionTarget: MTLTexture?
@@ -95,7 +99,8 @@ public final class Renderer {
         guard let library = device.makeDefaultLibrary() else { throw RendererError.noLibrary }
         let names = ["ember_scene_vertex", "ember_scene_fragment", "ember_sky_vertex", "ember_sky_fragment",
                      "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite",
-                     "ember_ssr_fragment", "ember_volumetric_fragment"]
+                     "ember_ssr_fragment", "ember_volumetric_fragment", "ember_neural_present_fragment",
+                     "ember_neural_motion", "ember_neural_detail", "ember_neural_ao"]
         var functions: [String: MTLFunction] = [:]
         for name in names {
             guard let fn = library.makeFunction(name: name) else { throw RendererError.missingShader(name) }
@@ -164,12 +169,14 @@ public final class Renderer {
         self.brightPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_bright", pixelFormat: hdrFormat))
         self.blurPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_blur", pixelFormat: hdrFormat))
         self.compositePipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_composite", pixelFormat: colorPixelFormat))
+        self.neuralResamplePipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_neural_present_fragment", pixelFormat: Self.neuralColorFormat))
+        self.neuralPresentPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_neural_present_fragment", pixelFormat: colorPixelFormat))
         // LDR HDR->tonemapped intermediate (used when the neural upscale stage is active).
         let ldrDesc = MTLRenderPipelineDescriptor()
         ldrDesc.label = "EmberNeuralComposite"
         ldrDesc.vertexFunction = functions["ember_post_vertex"]
         ldrDesc.fragmentFunction = functions["ember_bloom_composite"]
-        ldrDesc.colorAttachments[0].pixelFormat = colorPixelFormat
+        ldrDesc.colorAttachments[0].pixelFormat = Self.neuralColorFormat
         self.compositePipelineLDR = try device.makeRenderPipelineState(descriptor: ldrDesc)
         self.ssrPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssr_fragment", pixelFormat: hdrFormat))
         self.volumetricPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_volumetric_fragment", pixelFormat: hdrFormat))
@@ -234,8 +241,23 @@ public final class Renderer {
         }
 
         let hdr: MTLPixelFormat = .rgba16Float
+        let depth: MTLTexture
+        let depthMultisample: MTLTexture?
+        if samples > 1 {
+            guard let msaa = make("DepthMSAA", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
+                  let resolvedDepth = make("DepthResolved", format: .depth32Float, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
+                return false
+            }
+            depth = resolvedDepth
+            depthMultisample = msaa
+        } else {
+            guard let singleDepth = make("Depth", format: .depth32Float, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
+                return false
+            }
+            depth = singleDepth
+            depthMultisample = nil
+        }
         guard let resolved = make("SceneResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
-              let depth = make("Depth", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget, .shaderRead], storage: .private),
               let gbuffer = make("GBufferResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let refl = make("Reflections", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let vol = make("Volumetrics", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
@@ -245,6 +267,7 @@ public final class Renderer {
         }
         sceneResolved = resolved
         depthTarget = depth
+        depthMSAA = depthMultisample
         gbufferResolved = gbuffer
         reflectionTarget = refl
         volumetricTarget = vol
@@ -281,7 +304,7 @@ public final class Renderer {
         if np.internalWidth > 0 && np.internalHeight > 0 && np.useTemporalScale {
             iw = min(np.internalWidth, outW); ih = min(np.internalHeight, outH)
         }
-        let useNeural = (np.useTemporalScale && (iw != outW || ih != outH)) || np.useFrameGen
+        let useNeural = np.useDetail || (np.useTemporalScale && (iw != outW || ih != outH)) || np.useFrameGen
 
         guard ensureTargets(width: iw, height: ih, outputWidth: outW, outputHeight: outH),
               let resolved = sceneResolved, let depth = depthTarget,
@@ -370,8 +393,10 @@ public final class Renderer {
         scenePass.colorAttachments[1].resolveTexture = samples > 1 ? gbuffer : nil
         scenePass.depthAttachment.loadAction = .clear
         scenePass.depthAttachment.clearDepth = 1.0
-        scenePass.depthAttachment.storeAction = .store
-        scenePass.depthAttachment.texture = depth
+        scenePass.depthAttachment.storeAction = samples > 1 ? .multisampleResolve : .store
+        scenePass.depthAttachment.texture = depthMSAA ?? depth
+        scenePass.depthAttachment.resolveTexture = samples > 1 ? depth : nil
+        if samples > 1 { scenePass.depthAttachment.depthResolveFilter = .min }
 
         guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: scenePass) else {
             commandBuffer.commit()
@@ -496,8 +521,17 @@ public final class Renderer {
             if np.useFrameGen {
                 neuralHooks?.neuralCaptureFrame(commandBuffer: commandBuffer, texture: final)
             }
-            // Present: copy the neural output stage into the drawable.
-            blitCopy(commandBuffer: commandBuffer, from: final, to: drawable.texture)
+            // Present through a render pass. Neural intermediates are linear RGBA16F textures;
+            // the drawable's sRGB format performs the final display conversion.
+            outPass.colorAttachments[0].loadAction = .dontCare
+            outPass.colorAttachments[0].storeAction = .store
+            if let out = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) {
+                out.label = "NeuralPresent"
+                out.setRenderPipelineState(neuralPresentPipeline)
+                out.setFragmentTexture(final, index: 0)
+                out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                out.endEncoding()
+            }
         } else {
             outPass.colorAttachments[0].loadAction = .dontCare
             outPass.colorAttachments[0].storeAction = .store
@@ -607,7 +641,9 @@ public final class Renderer {
     /// MetalFX temporal upscale (or resample fallback) into `final`, then the detail pass.
     private func neuralOutputStage(commandBuffer: MTLCommandBuffer, np: NeuralRenderParams, ldr: MTLTexture, final: MTLTexture, depth: MTLTexture, gbuffer: MTLTexture) {
         var motionTex: MTLTexture?
-        if hasPrevFrame { motionTex = encodeMotion(commandBuffer: commandBuffer, depth: depth, invVP: lastFrameInvVP, prevVP: lastFramePrevVP) }
+        if np.useMetalFX && hasPrevFrame {
+            motionTex = encodeMotion(commandBuffer: commandBuffer, depth: depth, invVP: lastFrameInvVP, prevVP: lastFramePrevVP)
+        }
         if np.useMetalFX, let m = motionTex, encodeMetalFX(commandBuffer: commandBuffer, input: ldr, depth: depth, motion: m, output: final) {
             // MetalFX wrote `final`.
         } else {
@@ -676,8 +712,8 @@ public final class Renderer {
         if #available(iOS 16.0, *) {
             let d = MTLFXTemporalScalerDescriptor()
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
-            d.colorTextureFormat = drawableFormat; d.depthTextureFormat = .depth32Float
-            d.motionTextureFormat = .rgba16Float; d.outputTextureFormat = drawableFormat
+            d.colorTextureFormat = Self.neuralColorFormat; d.depthTextureFormat = .depth32Float
+            d.motionTextureFormat = .rgba16Float; d.outputTextureFormat = Self.neuralColorFormat
             metalFXEnabled = MTLFXTemporalScalerDescriptor.supportsDevice(device)
         }
         #endif
@@ -694,19 +730,19 @@ public final class Renderer {
 
     private func ensureLDR(width: Int, height: Int) -> MTLTexture? {
         if let l = ldrIntermediate, l.width == width, l.height == height { return l }
-        ldrIntermediate = makeTexture("LDREdge", format: drawableFormat, width: width, height: height, usage: [.renderTarget, .shaderRead])
+        ldrIntermediate = makeTexture("LDREdge", format: Self.neuralColorFormat, width: width, height: height, usage: [.renderTarget, .shaderRead])
         return ldrIntermediate
     }
 
     private func ensureFinal(width: Int, height: Int) -> MTLTexture? {
         if let f = ldrFinal, f.width == width, f.height == height { return f }
-        ldrFinal = makeTexture("NeuralFinal", format: drawableFormat, width: width, height: height, usage: [.shaderRead, .shaderWrite])
+        ldrFinal = makeTexture("NeuralFinal", format: Self.neuralColorFormat, width: width, height: height, usage: [.renderTarget, .shaderRead, .shaderWrite])
         return ldrFinal
     }
 
     private func ensureScratch(width: Int, height: Int) -> MTLTexture? {
         if let s = ldrScratch, s.width == width, s.height == height { return s }
-        ldrScratch = makeTexture("NeuralScratch", format: drawableFormat, width: width, height: height, usage: [.shaderRead, .shaderWrite])
+        ldrScratch = makeTexture("NeuralScratch", format: Self.neuralColorFormat, width: width, height: height, usage: [.shaderRead, .shaderWrite])
         return ldrScratch
     }
 
@@ -788,24 +824,14 @@ public final class Renderer {
     }
     #endif
 
-    /// Bilinear upscale fallback (blit is a copy, not a filter): use the detail compute kernel
-    /// with amount 0 to resample to the output size, so a resized view still gets a full frame.
+    /// Linear-filter fallback to the output size. A render pass samples the full source into the
+    /// full destination, even if the detail compute pipeline is unavailable.
     private func encodeBilinear(commandBuffer: MTLCommandBuffer, from src: MTLTexture, to dst: MTLTexture) {
-        if let pipe = detailPipeline, src.width != dst.width || src.height != dst.height {
-            var zero = SIMD4<Float>(0, 0, 0, 0)
-            if let cenc = commandBuffer.makeComputeCommandEncoder() {
-                cenc.label = "NeuralResample"
-                cenc.setComputePipelineState(pipe)
-                cenc.setTexture(src, index: 0)
-                cenc.setTexture(dst, index: 1)
-                cenc.setBytes(&zero, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-                let tw = pipe.threadExecutionWidth, th = pipe.maxTotalThreadsPerThreadgroup / tw
-                cenc.dispatchThreads(MTLSize(width: dst.width, height: dst.height, depth: 1), threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
-                cenc.endEncoding()
-            }
-            return
-        }
-        blitCopy(commandBuffer: commandBuffer, from: src, to: dst)
+        guard let enc = postEncoder(commandBuffer, target: dst, label: "NeuralResample") else { return }
+        enc.setRenderPipelineState(neuralResamplePipeline)
+        enc.setFragmentTexture(src, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
     }
 
     // MARK: - Encoders and draws

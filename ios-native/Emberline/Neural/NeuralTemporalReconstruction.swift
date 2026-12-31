@@ -42,10 +42,10 @@ final class NeuralTemporalReconstruction {
         if #available(iOS 16.0, *) {
             let d = MTLFXTemporalScalerDescriptor()
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
-            d.colorTextureFormat = .bgra8Unorm
+            d.colorTextureFormat = .rgba16Float
             d.depthTextureFormat = .depth32Float
             d.motionTextureFormat = .rgba16Float
-            d.outputTextureFormat = .bgra8Unorm
+            d.outputTextureFormat = .rgba16Float
             isMetalFXAvailable = MTLFXTemporalScalerDescriptor.supportsDevice(device)
         }
         #endif

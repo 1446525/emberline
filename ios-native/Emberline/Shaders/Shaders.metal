@@ -571,6 +571,13 @@ fragment float4 ember_bloom_composite(PostOut in [[stage_in]],
     return float4(color, 1.0);
 }
 
+// Convert the linear neural output texture to the drawable's configured color format.
+fragment float4 ember_neural_present_fragment(PostOut in [[stage_in]],
+                                               texture2d<float> sceneTex [[texture(0)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    return float4(sceneTex.sample(s, in.uv).rgb, 1.0);
+}
+
 // ===== Neural graphics passes =====
 
 // Motion-vector estimator: reconstructs the screen-space motion of each internal-resolution
