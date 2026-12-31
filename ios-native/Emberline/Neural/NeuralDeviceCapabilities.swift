@@ -29,7 +29,7 @@ enum NeuralDeviceCapabilities {
             desc.depthTextureFormat = .depth32Float
             desc.motionTextureFormat = .rg32Float
             desc.outputTextureFormat = .bgra8Unorm
-            r.metalFXTemporal = desc.supportsDevice(device)
+            r.metalFXTemporal = MTLFXTemporalScalerDescriptor.supportsDevice(device)
             r.metalFXStatus = r.metalFXTemporal ? "MTLFXTemporalScaler supported" : "not supported"
         }
         // MetalFX frame interpolator: iOS 26 (needs the iOS 26 SDK; off for this build).
@@ -44,7 +44,7 @@ enum NeuralDeviceCapabilities {
             d.depthTextureFormat = .depth32Float
             d.motionTextureFormat = .rg32Float
             d.deltaTime = 1.0 / 60.0
-            r.metalFXFrameInterpolator = d.supportsDevice(device)
+            r.metalFXFrameInterpolator = MTLFXFrameInterpolatorDescriptor.supportsDevice(device)
         }
         #endif
         #endif
