@@ -26,7 +26,9 @@ jobs:
       - name: Apply settings panel file
         shell: bash
         run: |
+          wc -c /tmp/overlay.b64
           python3 -c "import base64;open('ios-native/Emberline/GameOverlayView.swift','wb').write(base64.b64decode(open('/tmp/overlay.b64').read()))"
+          grep -c "ScrollView" ios-native/Emberline/GameOverlayView.swift
           git status --short
       - name: Commit and push
         shell: bash
