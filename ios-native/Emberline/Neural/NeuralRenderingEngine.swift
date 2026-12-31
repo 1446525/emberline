@@ -122,7 +122,10 @@ final class NeuralRenderingEngine {
         d.useDenoise = s.neuralDenoising && denoiser.isAvailable
         d.denoiseStrength = s.preset == .performance ? 0.25 : (s.preset == .quality ? 0.5 : 0.35)
         d.detailAmount = s.preset == .performance ? 0.15 : (s.preset == .quality ? 0.35 : 0.25)
-        d.useFrameGen = s.frameGeneration && s.frameGenIntensity > 0 && frameGen.activeBackend != .none
+        // Only RIFE currently feeds generated pixel buffers into the renderer's
+        // presentation queue. Keep the unimplemented VideoToolbox backend from
+        // activating the capture path without ever producing frames.
+        d.useFrameGen = s.frameGeneration && s.frameGenIntensity > 0 && frameGen.activeBackend == .rife
         d.frameGenIntensity = s.frameGenIntensity
         d.frameGenBackend = frameGen.activeBackend
         d.reflectionScale = s.reflectionQuality
@@ -151,6 +154,25 @@ final class NeuralRenderingEngine {
             settingsModel.objectWillChange.send()
             _ = m
         }
+    }
+
+    // MARK: - Frame Generation Hooks
+
+    var hasGeneratedFrameReady: Bool {
+        frameGen.hasGeneratedFrame
+    }
+
+    func takeGeneratedFrame() -> CVPixelBuffer? {
+        frameGen.takeGeneratedFrame()
+    }
+
+    func noteGeneratedFramePresented() {
+        let now = CACurrentMediaTime()
+        monitor.presentedTick(now)
+    }
+
+    func resetFrameGenerationHistory() {
+        frameGen.resetHistory()
     }
 
     /// Real overlay snapshot for the SwiftUI overlay.

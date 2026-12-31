@@ -8,6 +8,10 @@
 import Foundation
 import Metal
 import MetalKit
+import CoreVideo
+#if canImport(IOSurface)
+import IOSurface
+#endif
 #if os(iOS) && !targetEnvironment(simulator)
 import MetalFX
 #endif
@@ -55,6 +59,7 @@ public final class Renderer {
 
     // Output stage targets (full drawable size).
     private var compositePipelineLDR: MTLRenderPipelineState?
+    private var presentPipeline: MTLRenderPipelineState?
     private var prevViewProjection: Mat4 = .identity
     private var hasPrevFrame = false
     private var jitterX: Float = 0
@@ -100,6 +105,9 @@ public final class Renderer {
         for name in names {
             guard let fn = library.makeFunction(name: name) else { throw RendererError.missingShader(name) }
             functions[name] = fn
+        }
+        if let fn = library.makeFunction(name: "ember_present_fragment") {
+            functions["ember_present_fragment"] = fn
         }
 
         // Vertex layout: GeoVertex (position 0, normal 16, uv 32, tangent 48; stride 64).
@@ -172,6 +180,9 @@ public final class Renderer {
         self.compositePipelineLDR = try device.makeRenderPipelineState(descriptor: ldrDesc)
         self.ssrPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssr_fragment", pixelFormat: hdrFormat))
         self.volumetricPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_volumetric_fragment", pixelFormat: hdrFormat))
+        if functions["ember_present_fragment"] != nil {
+            self.presentPipeline = try? device.makeRenderPipelineState(descriptor: postDescriptor("ember_present_fragment", pixelFormat: colorPixelFormat))
+        }
 
         guard let sceneDepth = Renderer.makeDepthState(device, compare: .less, write: true),
               let skyDepth = Renderer.makeDepthState(device, compare: .always, write: false),
@@ -293,7 +304,7 @@ public final class Renderer {
         if np.internalWidth > 0 && np.internalHeight > 0 && np.useTemporalScale {
             iw = min(np.internalWidth, outW); ih = min(np.internalHeight, outH)
         }
-        let useNeural = np.useDetail || (np.useTemporalScale && (iw != outW || ih != outH))
+        let useNeural = np.useDetail || (np.useTemporalScale && (iw != outW || ih != outH)) || np.useFrameGen
 
         guard ensureTargets(width: iw, height: ih, outputWidth: outW, outputHeight: outH),
               let resolved = sceneResolved, let depth = depthTarget,
@@ -507,6 +518,9 @@ public final class Renderer {
                 cenc.endEncoding()
             }
             neuralOutputStage(commandBuffer: commandBuffer, np: np, ldr: ldr, final: final, depth: depth, gbuffer: gbuffer)
+            if np.useFrameGen {
+                neuralHooks?.neuralCaptureFrame(commandBuffer: commandBuffer, texture: final)
+            }
             // Present through a render pass. Neural intermediates are linear RGBA16F textures;
             // the drawable's sRGB format performs the final display conversion.
             outPass.colorAttachments[0].loadAction = .dontCare
@@ -551,6 +565,77 @@ public final class Renderer {
         hasPrevFrame = true
         commandBuffer.present(drawable)
         commandBuffer.commit()
+    }
+
+    // MARK: - Frame Generation Presentation
+
+    /// Presents an AI-generated frame (from Core ML RIFE) directly to the swapchain.
+    @discardableResult
+    public func presentGeneratedFrame(in view: MTKView, pixelBuffer: CVPixelBuffer) -> Bool {
+        guard let drawable = view.currentDrawable,
+              let commandBuffer = queue.makeCommandBuffer() else { return false }
+
+        let pw = CVPixelBufferGetWidth(pixelBuffer)
+        let ph = CVPixelBufferGetHeight(pixelBuffer)
+        guard pw > 0, ph > 0 else { return false }
+
+        var srcTexture: MTLTexture?
+        #if canImport(IOSurface)
+        if let surface = CVPixelBufferGetIOSurface(pixelBuffer) {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: pw, height: ph, mipmapped: false)
+            desc.usage = [.shaderRead, .shaderWrite]
+            srcTexture = device.makeTexture(descriptor: desc, iosurface: surface, plane: 0)
+        }
+        #endif
+
+        if srcTexture == nil {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: pw, height: ph, mipmapped: false)
+            desc.usage = [.shaderRead]
+            if let tex = device.makeTexture(descriptor: desc) {
+                CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+                if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+                    let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                    tex.replace(region: MTLRegionMake2D(0, 0, pw, ph), mipmapLevel: 0, withBytes: base, bytesPerRow: stride)
+                    srcTexture = tex
+                }
+                CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
+            }
+        }
+
+        guard let source = srcTexture else { return false }
+
+        var encodedToDrawable = false
+        if let pipe = presentPipeline, let outPass = view.currentRenderPassDescriptor {
+            outPass.colorAttachments[0].loadAction = .dontCare
+            outPass.colorAttachments[0].storeAction = .store
+            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) {
+                enc.label = "PresentGeneratedFrame"
+                enc.setRenderPipelineState(pipe)
+                enc.setFragmentTexture(source, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+                encodedToDrawable = true
+            }
+        }
+        if !encodedToDrawable {
+            let outW = Int(max(view.drawableSize.width, 1))
+            let outH = Int(max(view.drawableSize.height, 1))
+            if let final = ensureFinal(width: outW, height: outH) {
+                encodeBilinear(commandBuffer: commandBuffer, from: source, to: final)
+                blitCopy(commandBuffer: commandBuffer, from: final, to: drawable.texture)
+            }
+        }
+
+        commandBuffer.addCompletedHandler { [weak self] cb in
+            let gpu = cb.gpuEndTime > cb.gpuStartTime ? cb.gpuEndTime - cb.gpuStartTime : 0
+            DispatchQueue.main.async {
+                self?.lastGPUSeconds = gpu
+            }
+        }
+
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+        return true
     }
 
     /// MetalFX temporal upscale (or resample fallback) into `final`, then the detail pass.

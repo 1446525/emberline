@@ -17,7 +17,7 @@ Settings and the performance overlay are in `Emberline/GameOverlayView.swift`.
 | Neural detail / super-resolution | Compute kernel `ember_neural_detail`: contrast-adaptive sharpening with noise coring and local min/max clamp; strength from the preset | A GPU shader, not a trained SR network. Candidate SR models (PiperSR, SPAN/SPAN-S, SAFMN, SwinIR-Light, Real-ESRGAN) were evaluated during development and none was deployed: their Core ML conversions did not meet the real-time / quality bar on the A18 envelope. The setting strengthens/weakens this kernel. |
 | Ambient occlusion | Compute kernel `ember_neural_ao` from the previous frame's G-buffer (one frame lag), sampled by the scene shader (texture 5) | Screen-space, one frame behind by design. |
 | Denoising | `NeuralDenoiser` compute kernel exists; the renderer path does not yet run a temporal denoise pass | A CNN denoiser trained during development (SGDL + supervised) never beat the noisy input, so it was not shipped. The setting is persisted and reported, but the full denoise pass is not wired into `Renderer` yet. |
-| Frame generation | `NeuralFrameGeneration`: RIFE 4.25 Lite Core ML models (7 fixed-size `.mlpackage`, float16, bundled in the app) as the real backend; VideoToolbox low-latency (`VTLowLatencyFrameInterpolationConfiguration` / `VTFrameProcessor`) is compiled only with `-DENABLE_VT26` because it needs the iOS 26 SDK | The frame-generation slider 0–100% drives `shouldGenerate(intensity:)` scheduling (0 = off, 1–25 conservative, 26–50 moderate, 51–75 aggressive, 76–100 maximum); it is not an API parameter. Generated frames are produced asynchronously on a background queue from two captured frames. Frame generation is off by default. |
+| Frame generation | `NeuralFrameGeneration`: RIFE 4.25 Lite Core ML models (7 fixed-size `.mlpackage`, float16, bundled in the app) as the real backend; VideoToolbox low-latency (`VTLowLatencyFrameInterpolationConfiguration` / `VTFrameProcessor`) is compiled only with `-DENABLE_VT26` because it needs the iOS 26 SDK | The frame-generation slider 0–100% drives `shouldGenerate(intensity:)` scheduling (0 = off, 1–25 conservative, 26–50 moderate, 51–75 aggressive, 76–100 maximum). Generated frames are produced asynchronously on a background queue from two captured frames and presented directly into the swapchain via `Renderer.presentGeneratedFrame(in:pixelBuffer:)` interleaved in the MTKView render/display loop. Frame generation is off by default. |
 | Ray tracing | The renderer uses the existing half-resolution screen-space reflection march; `device.supportsRaytracing` is queried and reported | Hardware ray-traced reflections are **not** implemented in the renderer yet. The setting and the capability report are real; the pipeline still uses SSR. |
 
 ## Models bundled in the app
@@ -64,8 +64,8 @@ method, memory footprint, thermal state, quality-controller reason.
 - The Simulator has no MetalFX and no Neural Engine; the Simulator build validates compilation
   and the plain pipeline only.
 - Ray-traced reflections, the temporal denoise pass, and the motion-aware frame-generation
-  artifact correction are not wired into the renderer. Frame generation capture/present pacing
-  is implemented in `NeuralFrameGeneration` but the renderer does not yet present generated
-  frames between rendered frames.
+  artifact correction are not wired into the renderer. Frame generation capture, inference,
+  and swapchain presentation pacing are integrated in `NeuralFrameGeneration`, `Renderer`,
+  and `GameEngine`.
 - VideoToolbox low-latency interpolation is compiled out for the current Xcode 16.4 (iOS 18.5
   SDK) build.

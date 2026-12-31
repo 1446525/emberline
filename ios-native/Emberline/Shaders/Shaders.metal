@@ -731,3 +731,10 @@ kernel void ember_neural_ao(texture2d<float, access::read> gbuffer [[texture(0)]
     float ao = clamp(1.0 - occ * params.z, 0.0, 1.0);
     aoTex.write(float4(ao, ao, ao, 1.0), gid);
 }
+
+// Direct presentation fragment shader: samples source texture linearly into the drawable.
+fragment float4 ember_present_fragment(PostOut in [[stage_in]],
+                                       texture2d<float> srcTex [[texture(0)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    return float4(srcTex.sample(s, in.uv).rgb, 1.0);
+}
