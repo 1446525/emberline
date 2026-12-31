@@ -17,18 +17,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          rm -f .github/overlay.b64
           DL=$(curl -sL --retry 5 "https://tmpfiles.org/wce2wdqkSlkB/sync-two.tar.gz" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -1)
           echo "dl: $DL"
           test -n "$DL"
           curl -sL --retry 5 -o /tmp/sync-two.tar.gz "$DL"
           tar -xzf /tmp/sync-two.tar.gz
-          curl -sL --retry 5 -o /tmp/overlay.b64 "https://github.com/1446525/emberline/raw/f8a0152f07b8697e1c3d8861e07a2b9b92c9c55c/.github/overlay.b64" || true
-      - name: Apply settings panel file
-        shell: bash
-        run: |
-          wc -c /tmp/overlay.b64
-          python3 -c "import base64;open('ios-native/Emberline/GameOverlayView.swift','wb').write(base64.b64decode(open('/tmp/overlay.b64').read()))"
-          grep -c "ScrollView" ios-native/Emberline/GameOverlayView.swift
+          grep -c ScrollView ios-native/Emberline/GameOverlayView.swift
+          grep -c "run(p, 1.2" ios-native/Packages/EmberGame/Tests/EmberGameTests/PlayerControllerTests.swift
           git status --short
       - name: Commit and push
         shell: bash
@@ -36,7 +32,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A ios-native
+          git add -A ios-native .github/overlay.b64
           if ! git diff --cached --quiet; then
             git commit -m "feat: scrollable controls panel, control fixes"
             git push origin HEAD:main
