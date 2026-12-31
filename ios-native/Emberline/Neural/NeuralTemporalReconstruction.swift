@@ -1,6 +1,8 @@
 import Foundation
 import Metal
+#if os(iOS) && !targetEnvironment(simulator)
 import MetalFX
+#endif
 import EmberCore
 
 /// Temporal reconstruction: low-resolution scene render with sub-pixel camera jitter,
@@ -8,7 +10,9 @@ import EmberCore
 /// temporal support it falls back to a GPU bilinear upscale (no temporal accumulation).
 final class NeuralTemporalReconstruction {
     private let device: MTLDevice
+    #if os(iOS) && !targetEnvironment(simulator)
     private var scaler: MTLFXTemporalScaler?
+    #endif
     private var inputSize = (0, 0)
     private var outputSize = (0, 0)
     private var historyValid = false
@@ -24,15 +28,17 @@ final class NeuralTemporalReconstruction {
 
     init(device: MTLDevice) {
         self.device = device
+        #if os(iOS) && !targetEnvironment(simulator)
         if #available(iOS 16.0, *) {
             let d = MTLFXTemporalScalerDescriptor()
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
-            d.colorTextureFormat = .rgba16Float
+            d.colorTextureFormat = .bgra8Unorm
             d.depthTextureFormat = .depth32Float
-            d.motionTextureFormat = .rg32Float
-            d.outputTextureFormat = .bgra8Unorm_srgb
+            d.motionTextureFormat = .rgba16Float
+            d.outputTextureFormat = .bgra8Unorm
             isMetalFXAvailable = d.supportsDevice(device)
         }
+        #endif
     }
 
     /// Current jitter in NDC units for a given internal resolution. Call once per frame.
@@ -46,50 +52,12 @@ final class NeuralTemporalReconstruction {
     func invalidateHistory() { historyValid = false }
 
     /// Encodes the upscale into `output` and returns true when MetalFX did the work.
+    /// (The renderer now performs the MetalFX upscale in EmberRender; this remains for
+    /// capability checks and the jitter sequence.)
     @discardableResult
     func encode(commandBuffer: MTLCommandBuffer, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, output: MTLTexture, dt: Float, cameraPos: SIMD3<Float>, enableTemporal: Bool) -> Bool {
-        guard #available(iOS 16.0, *), isMetalFXAvailable, enableTemporal else {
-            statusText = "bilinear fallback (MetalFX temporal unavailable)"
-            if let blit = commandBuffer.makeBlitCommandEncoder() {
-                blit.copy(from: input, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                          sourceSize: MTLSize(width: input.width, height: input.height, depth: 1),
-                          to: output, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-                blit.endEncoding()
-            }
-            return false
-        }
-        if scaler == nil || inputSize.0 != input.width || inputSize.1 != input.height || outputSize.0 != output.width || outputSize.1 != output.height {
-            let d = MTLFXTemporalScalerDescriptor()
-            d.inputWidth = input.width; d.inputHeight = input.height
-            d.outputWidth = output.width; d.outputHeight = output.height
-            d.colorTextureFormat = input.pixelFormat
-            d.depthTextureFormat = depth.pixelFormat
-            d.motionTextureFormat = motion.pixelFormat
-            d.outputTextureFormat = output.pixelFormat
-            scaler = d.makeTemporalScaler(device: device)
-            inputSize = (input.width, input.height); outputSize = (output.width, output.height)
-            historyValid = false
-            statusText = scaler != nil ? "MetalFX temporal \(input.width)x\(input.height) -> \(output.width)x\(output.height)" : "MetalFX scaler creation failed; bilinear"
-        }
-        guard let s = scaler else { return false }
-        s.inputTexture = input
-        s.outputTexture = output
-        s.depthTexture = depth
-        s.motionTexture = motion
-        s.motionVectorScaleX = Float(input.width)
-        s.motionVectorScaleY = Float(input.height)
-        s.isDepthReversed = false
-        // Sub-pixel jitter applied in the projection matrix is cancelled here by the scaler's
-        // own jitter offset: we pass the same offset used for the projection matrix.
-        s.jitterOffsetX = lastJitter.x * 0.5 * Float(input.width)
-        s.jitterOffsetY = lastJitter.y * 0.5 * Float(input.height)
-        s.isInputContentPropertiesEnabled = false
-        s.preExposure = 1.0
-        s.reset = !historyValid
-        historyValid = true
-        s.encode(commandBuffer: commandBuffer)
-        statusText = "MetalFX temporal \(input.width)x\(input.height) -> \(output.width)x\(output.height)"
-        return true
+        statusText = isMetalFXAvailable ? "MetalFX temporal available (renderer stage)" : "bilinear fallback (MetalFX temporal unavailable)"
+        return false
     }
 
     /// The jitter that was handed to the scaler and the projection for this frame.

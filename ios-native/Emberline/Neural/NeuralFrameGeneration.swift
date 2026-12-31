@@ -90,23 +90,31 @@ final class NeuralFrameGeneration {
         return Result(backend: .none, statusText: statusText)
     }
 
-    @available(iOS 26.0, *)
+    /// Apple's low-latency frame interpolation (VTLowLatencyFrameInterpolationConfiguration and
+    /// VTFrameProcessor) needs the iOS 26 SDK. This project builds with Xcode 16.4 (iOS 18.5 SDK),
+    /// where those symbols do not exist; the path is compiled only with -DENABLE_VT26 (Xcode 26+).
     private func tryVideoToolbox() -> Result? {
-        let w = 640, h = 360
-        let cfg = VTLowLatencyFrameInterpolationConfiguration(frameWidth: w, frameHeight: h, numberOfInterpolatedFrames: 1)
-        guard cfg.isSupported else { vtStatusText = "configuration not supported on this device"; return nil }
-        do {
-            let proc = VTFrameProcessor()
-            try proc.startSession(configuration: cfg)
-            vtProcessor = proc
-            vtWidth = w; vtHeight = h
-            activeBackend = .videoToolbox
-            statusText = "VideoToolbox low-latency \(w)x\(h)"
-            return Result(backend: .videoToolbox, statusText: statusText)
-        } catch {
-            vtStatusText = "startSession failed: \(error.localizedDescription)"
-            return nil
+        #if ENABLE_VT26
+        if #available(iOS 26.0, *) {
+            let w = 640, h = 360
+            let cfg = VTLowLatencyFrameInterpolationConfiguration(frameWidth: w, frameHeight: h, numberOfInterpolatedFrames: 1)
+            guard cfg.isSupported else { vtStatusText = "configuration not supported on this device"; return nil }
+            do {
+                let proc = VTFrameProcessor()
+                try proc.startSession(configuration: cfg)
+                vtProcessor = proc
+                vtWidth = w; vtHeight = h
+                activeBackend = .videoToolbox
+                statusText = "VideoToolbox low-latency \(w)x\(h)"
+                return Result(backend: .videoToolbox, statusText: statusText)
+            } catch {
+                vtStatusText = "startSession failed: \(error.localizedDescription)"
+                return nil
+            }
         }
+        #endif
+        vtStatusText = "VideoToolbox low-latency needs the iOS 26 SDK (build not enabled)"
+        return nil
     }
 
     private func loadSmallestRife() -> Result? {

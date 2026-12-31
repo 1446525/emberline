@@ -1,6 +1,9 @@
 import Foundation
 import Metal
 import CoreML
+#if os(iOS) && !targetEnvironment(simulator)
+import MetalFX
+#endif
 
 /// Device capabilities, queried at runtime. No feature is assumed present because an API exists.
 enum NeuralDeviceCapabilities {
@@ -16,6 +19,7 @@ enum NeuralDeviceCapabilities {
             r.supportsRayTracing = device.supportsRaytracing
             r.rayTracingStatus = device.supportsRaytracing ? "Metal 3 hardware ray tracing" : "unsupported on this GPU (SSR fallback)"
         }
+        #if os(iOS) && !targetEnvironment(simulator)
         // MetalFX temporal scaler: iOS 16+, device check via supportsFamily / isSupported.
         if #available(iOS 16.0, *) {
             let desc = MTLFXTemporalScalerDescriptor()
@@ -28,8 +32,9 @@ enum NeuralDeviceCapabilities {
             r.metalFXTemporal = desc.supportsDevice(device)
             r.metalFXStatus = r.metalFXTemporal ? "MTLFXTemporalScaler supported" : "not supported"
         }
-        // MetalFX frame interpolator: iOS 26.
+        // MetalFX frame interpolator: iOS 26 (needs the iOS 26 SDK; off for this build).
         r.metalFXFrameInterpolator = false
+        #if ENABLE_VT26
         if #available(iOS 26.0, *) {
             let d = MTLFXFrameInterpolatorDescriptor()
             d.inputWidth = 640; d.inputHeight = 360
@@ -41,6 +46,8 @@ enum NeuralDeviceCapabilities {
             d.deltaTime = 1.0 / 60.0
             r.metalFXFrameInterpolator = d.supportsDevice(device)
         }
+        #endif
+        #endif
         // Neural Engine core count: Core ML capability API (iOS 18+, macOS 15+).
         if #available(iOS 18.0, *) {
             if let n = MLComputeDevice.allComputeDevices.first(where: { if case .neuralEngine = $0 { return true } else { return false } }) {

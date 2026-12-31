@@ -8,7 +8,7 @@
 import Foundation
 import Metal
 import MetalKit
-#if os(iOS)
+#if os(iOS) && !targetEnvironment(simulator)
 import MetalFX
 #endif
 import EmberCore
@@ -587,7 +587,7 @@ public final class Renderer {
         if let f = functions.makeFunction(name: "ember_neural_detail") { detailPipeline = try? device.makeComputePipelineState(function: f) }
         if let f = functions.makeFunction(name: "ember_neural_motion") { motionPipeline = try? device.makeComputePipelineState(function: f) }
         if let f = functions.makeFunction(name: "ember_neural_ao") { aoPipeline = try? device.makeComputePipelineState(function: f) }
-        #if os(iOS)
+        #if os(iOS) && !targetEnvironment(simulator)
         if #available(iOS 16.0, *) {
             let d = MTLFXTemporalScalerDescriptor()
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
@@ -655,7 +655,7 @@ public final class Renderer {
     /// MetalFX temporal upscale (LDR internal -> full-size output). Returns false and leaves the
     /// caller to run the bilinear fallback when MetalFX is not available for this device/size.
     private func encodeMetalFX(commandBuffer: MTLCommandBuffer, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, output: MTLTexture) -> Bool {
-        #if os(iOS)
+        #if os(iOS) && !targetEnvironment(simulator)
         guard #available(iOS 16.0, *), metalFXEnabled else { return false }
         if let s = metalFXScaler as? MTLFXTemporalScaler,
            s.inputWidth == input.width, s.inputHeight == input.height, s.outputWidth == output.width, s.outputHeight == output.height {
@@ -681,7 +681,7 @@ public final class Renderer {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) && !targetEnvironment(simulator)
     @available(iOS 16.0, *)
     private func configureMetalFX(_ s: MTLFXTemporalScaler, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, output: MTLTexture) {
         s.colorTexture = input
