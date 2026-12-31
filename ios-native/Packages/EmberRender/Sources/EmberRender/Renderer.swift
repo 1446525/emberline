@@ -8,6 +8,7 @@
 import Foundation
 import Metal
 import MetalKit
+import simd
 #if os(iOS) && !targetEnvironment(simulator)
 import MetalFX
 #endif
@@ -22,8 +23,39 @@ public enum RendererError: Error {
     case noPipelineResources
 }
 
+/// Six normalized clip-space planes used for coarse sphere culling of vehicles and characters.
+private struct ViewFrustum {
+    private var planes: [SIMD4<Float>] = []
+
+    init(viewProjection vp: Mat4) {
+        let c0 = vp.c0, c1 = vp.c1, c2 = vp.c2, c3 = vp.c3
+        func normalizePlane(_ v: SIMD4<Float>) -> SIMD4<Float> {
+            let n = SIMD3<Float>(v.x, v.y, v.z)
+            let len = max(length(n), 1e-6)
+            return SIMD4<Float>(v.x / len, v.y / len, v.z / len, v.w / len)
+        }
+        planes = [
+            normalizePlane(c3 + c0),   // left
+            normalizePlane(c3 - c0),   // right
+            normalizePlane(c3 + c1),   // bottom
+            normalizePlane(c3 - c1),   // top
+            normalizePlane(c2),        // near (Metal z >= 0)
+            normalizePlane(c3 - c2)    // far
+        ]
+    }
+
+    func intersects(center: Vec3, radius: Float) -> Bool {
+        for p in planes {
+            if p.x * center.x + p.y * center.y + p.z * center.z + p.w < -radius { return false }
+        }
+        return true
+    }
+}
+
 public final class Renderer {
     public static let shadowSize = 2048
+    public static let nearShadowSize = 1024
+    public static let nearPlane: Float = 0.2
     public static let farPlane: Float = 3500
 
     private let device: MTLDevice
@@ -37,21 +69,26 @@ public final class Renderer {
     private let compositePipeline: MTLRenderPipelineState
     private let ssrPipeline: MTLRenderPipelineState
     private let volumetricPipeline: MTLRenderPipelineState
+    private let ssaoPipeline: MTLRenderPipelineState
     private let sceneDepthState: MTLDepthStencilState
     private let skyDepthState: MTLDepthStencilState
     private let shadowDepthState: MTLDepthStencilState
     private let shadowTexture: MTLTexture
+    private let nearShadowTexture: MTLTexture
     private let staticBatches: [(material: SceneMaterial, mesh: StaticMesh)]
     private let drawableFormat: MTLPixelFormat
     private let samples: Int
-    private let sunDir: Vec3
+    private let sunAzimuth: Vec3
+    private let moonDir: Vec3
     private let shadowHalfExtent: Float = 70
+    private let nearShadowHalfExtent: Float = 16
 
     /// Neural pipeline hooks, set by the app target. Optional: the renderer works without them.
     public var neuralHooks: NeuralRenderHooks?
 
     // Output stage targets (full drawable size).
     private var compositePipelineLDR: MTLRenderPipelineState?
+    private var gbufferResolvePipeline: MTLComputePipelineState?
     private var prevViewProjection: Mat4 = .identity
     private var hasPrevFrame = false
     private var jitterX: Float = 0
@@ -63,12 +100,16 @@ public final class Renderer {
     private var sceneMSAA: MTLTexture?
     private var sceneResolved: MTLTexture?
     private var depthTarget: MTLTexture?
+    private var depthResolvedTarget: MTLTexture?
     private var gbufferMSAA: MTLTexture?
     private var gbufferResolved: MTLTexture?
     private var reflectionTarget: MTLTexture?
     private var volumetricTarget: MTLTexture?
+    private var ssaoTarget: MTLTexture?
     private var bloomA: MTLTexture?
     private var bloomB: MTLTexture?
+    private var prevCameraEye: Vec3?
+    private var prevCameraForward: Vec3?
 
     // Dynamic mesh caches.
     private var vehicleMeshes: [Int: [(part: VehiclePart, mesh: StaticMesh)]] = [:]
@@ -81,7 +122,8 @@ public final class Renderer {
     public init(device: MTLDevice, city: CityModel, colorPixelFormat: MTLPixelFormat, sampleCount: Int) throws {
         self.device = device
         self.drawableFormat = colorPixelFormat
-        self.sunDir = EmberCore.normalize(Vec3(-0.62, 0.34, -0.48))
+        self.sunAzimuth = EmberCore.normalize(Vec3(-0.62, 0, -0.48))
+        self.moonDir = EmberCore.normalize(Vec3(0.42, 0.62, 0.36))
         let requested = Swift.max(1, sampleCount)
         self.samples = device.supportsTextureSampleCount(requested) ? requested : 1
 
@@ -90,7 +132,7 @@ public final class Renderer {
         guard let library = device.makeDefaultLibrary() else { throw RendererError.noLibrary }
         let names = ["ember_scene_vertex", "ember_scene_fragment", "ember_sky_vertex", "ember_sky_fragment",
                      "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite",
-                     "ember_ssr_fragment", "ember_volumetric_fragment"]
+                     "ember_ssr_fragment", "ember_ssao_fragment", "ember_volumetric_fragment", "ember_metalfx_guides"]
         var functions: [String: MTLFunction] = [:]
         for name in names {
             guard let fn = library.makeFunction(name: name) else { throw RendererError.missingShader(name) }
@@ -151,6 +193,8 @@ public final class Renderer {
             d.vertexFunction = functions["ember_post_vertex"]
             d.fragmentFunction = functions[label]
             d.colorAttachments[0].pixelFormat = pixelFormat
+            // Output is opaque; keep blending off so no straight/premultiplied alpha mix happens.
+            d.colorAttachments[0].isBlendingEnabled = false
             return d
         }
         self.brightPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_bloom_bright", pixelFormat: hdrFormat))
@@ -162,8 +206,10 @@ public final class Renderer {
         ldrDesc.vertexFunction = functions["ember_post_vertex"]
         ldrDesc.fragmentFunction = functions["ember_bloom_composite"]
         ldrDesc.colorAttachments[0].pixelFormat = colorPixelFormat
+        ldrDesc.colorAttachments[0].isBlendingEnabled = false
         self.compositePipelineLDR = try device.makeRenderPipelineState(descriptor: ldrDesc)
         self.ssrPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssr_fragment", pixelFormat: hdrFormat))
+        self.ssaoPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssao_fragment", pixelFormat: .r8Unorm))
         self.volumetricPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_volumetric_fragment", pixelFormat: hdrFormat))
 
         guard let sceneDepth = Renderer.makeDepthState(device, compare: .less, write: true),
@@ -183,6 +229,14 @@ public final class Renderer {
         guard let shadow = device.makeTexture(descriptor: shadowDescTex) else { throw RendererError.noPipelineResources }
         shadow.label = "ShadowMap"
         self.shadowTexture = shadow
+        let nearDescTex = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .depth32Float, width: Renderer.nearShadowSize, height: Renderer.nearShadowSize, mipmapped: false
+        )
+        nearDescTex.usage = [.renderTarget, .shaderRead]
+        nearDescTex.storageMode = .private
+        guard let nearShadow = device.makeTexture(descriptor: nearDescTex) else { throw RendererError.noPipelineResources }
+        nearShadow.label = "NearShadowMap"
+        self.nearShadowTexture = nearShadow
 
         guard let textures = TextureLibrary(device: device) else { throw RendererError.noPipelineResources }
         self.textures = textures
@@ -190,9 +244,12 @@ public final class Renderer {
 
         // Muzzle flash billboard mesh (a small glowing sphere that scales with the flash amount).
         var flash = GeometryBuilder()
-        flash.addEllipsoid(center: Vec3(0, 0, 0), radii: Vec3(0.05, 0.05, 0.09), segments: 10, rings: 6)
+        flash.addEllipsoid(center: Vec3(0, 0, 0), radii: Vec3(0.05, 0.05, 0.09), segments: 32, rings: 16)
         self.muzzleMesh = MeshFactory.makeMesh(flash, device: device)
         buildNeuralPipelines(functions)
+        if let fn = library.makeFunction(name: "ember_resolve_gbuffer") {
+            gbufferResolvePipeline = try? device.makeComputePipelineState(function: fn)
+        }
     }
 
     private static func makeDepthState(_ device: MTLDevice, compare: MTLCompareFunction, write: Bool) -> MTLDepthStencilState? {
@@ -225,23 +282,27 @@ public final class Renderer {
         let hdr: MTLPixelFormat = .rgba16Float
         guard let resolved = make("SceneResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let depth = make("Depth", format: .depth32Float, w: width, h: height, samples: samples, usage: [.renderTarget, .shaderRead], storage: .private),
-              let gbuffer = make("GBufferResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let depthResolved = make("DepthResolved", format: .depth32Float, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let gbuffer = make("GBufferResolved", format: hdr, w: width, h: height, samples: 1, usage: [.renderTarget, .shaderRead, .shaderWrite], storage: .private),
               let refl = make("Reflections", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let vol = make("Volumetrics", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
+              let ssao = make("SSAO", format: .r8Unorm, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let bloomW = make("BloomA", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private),
               let bloomT = make("BloomB", format: hdr, w: width / 2, h: height / 2, samples: 1, usage: [.renderTarget, .shaderRead], storage: .private) else {
             return false
         }
         sceneResolved = resolved
         depthTarget = depth
+        depthResolvedTarget = depthResolved
         gbufferResolved = gbuffer
         reflectionTarget = refl
         volumetricTarget = vol
+        ssaoTarget = ssao
         bloomA = bloomW
         bloomB = bloomT
         if samples > 1 {
             guard let msaa = make("SceneMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private),
-                  let gmsaa = make("GBufferMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget], storage: .private) else { return false }
+                  let gmsaa = make("GBufferMSAA", format: hdr, w: width, h: height, samples: samples, usage: [.renderTarget, .shaderRead], storage: .private) else { return false }
             sceneMSAA = msaa
             gbufferMSAA = gmsaa
         } else {
@@ -259,7 +320,6 @@ public final class Renderer {
             NSLog("EMBERLINE native: first draw call size=%.0fx%.0f", view.drawableSize.width, view.drawableSize.height)
         }
         guard let drawable = view.currentDrawable,
-              let outPass = view.currentRenderPassDescriptor,
               let commandBuffer = queue.makeCommandBuffer() else { return }
 
         let outW = Int(max(view.drawableSize.width, 1))
@@ -272,10 +332,15 @@ public final class Renderer {
         }
         let useNeural = np.useTemporalScale && (iw != outW || ih != outH)
 
+        let frameDelta: Float = hasPrevFrame ? min(max(time - lastFrameTime, 1.0 / 240.0), 0.1) : 1.0 / 60.0
+        lastFrameTime = time
+        lastFrameDelta = frameDelta
+
         guard ensureTargets(width: iw, height: ih, outputWidth: outW, outputHeight: outH),
-              let resolved = sceneResolved, let depth = depthTarget,
+              let resolved = sceneResolved, let depth = depthTarget, let depthResolved = depthResolvedTarget,
               let gbuffer = gbufferResolved, let reflected = reflectionTarget, let volumetrics = volumetricTarget,
-              let bloomA = bloomA, let bloomB = bloomB else { return }
+              let ssao = ssaoTarget, let bloomA = bloomA, let bloomB = bloomB else { return }
+        let neuralDepth = samples > 1 ? depthResolved : depth
 
         let aspect = Float(iw) / Float(ih)
         let jitter: SIMD2<Float> = (useNeural && np.useMetalFX) ? np.jitter : .zero
@@ -293,12 +358,28 @@ public final class Renderer {
         volUniforms.phase = SIMD4<Float>(VolumetricLight.anisotropy, Float(VolumetricLight.steps), Renderer.farPlane, 0)
         volUniforms.screen = SIMD4<Float>(Float(volumetrics.width), Float(volumetrics.height), 0, 0)
 
-        let vehicles = snapshot.vehicles.map { v -> (specIndex: Int, model: Mat4, paint: SIMD3<Float>, brake: Bool, emergency: Bool, flash: Bool) in
-            (v.specIndex, v.model, v.paint, v.brakeLights, v.emergency, v.flash)
+        // View-frustum culling + distance sorting for the dynamic actors. Buildings and props are
+        // merged static batches; vehicles/characters outside the camera frustum are skipped in
+        // both the shadow passes and the scene pass.
+        let frustum = ViewFrustum(viewProjection: frame.viewProjection)
+        let camEye = camera.eye
+        let vehicleCount = VehicleCatalog.count
+        var vehicles: [(specIndex: Int, model: Mat4, paint: SIMD3<Float>, brake: Bool, emergency: Bool, flash: Bool, distance: Float)] = []
+        vehicles.reserveCapacity(snapshot.vehicles.count)
+        for v in snapshot.vehicles {
+            let center = Vec3(v.model.c3.x, v.model.c3.y + 0.8, v.model.c3.z)
+            let spec = VehicleCatalog.all[((v.specIndex % vehicleCount) + vehicleCount) % vehicleCount]
+            let radius = max(spec.length, spec.width) * 0.62 + 0.8
+            if !frustum.intersects(center: center, radius: radius) { continue }
+            vehicles.append((v.specIndex, v.model, v.paint, v.brakeLights, v.emergency, v.flash, distance(center, camEye)))
         }
-        var characters: [(bodyIndex: Int, root: Mat4, parts: [PartDraw])] = []
+        var characters: [(bodyIndex: Int, root: Mat4, parts: [PartDraw], distance: Float)] = []
         characters.reserveCapacity(snapshot.characters.count)
-        for c in snapshot.characters { characters.append((c.bodyIndex, c.root, c.parts)) }
+        for c in snapshot.characters {
+            let center = Vec3(c.root.c3.x, c.root.c3.y + 0.9, c.root.c3.z)
+            if !frustum.intersects(center: center, radius: 1.7) { continue }
+            characters.append((c.bodyIndex, c.root, c.parts, distance(center, camEye)))
+        }
 
         // 2a. Neural ambient occlusion from the previous frame's G-buffer (runs before the
         // scene pass overwrites it in this command buffer).
@@ -321,28 +402,39 @@ public final class Renderer {
             aoScale = 0
         }
 
-        // 1. Shadow map.
-        let shadowPass = MTLRenderPassDescriptor()
-        shadowPass.depthAttachment.texture = shadowTexture
-        shadowPass.depthAttachment.loadAction = .clear
-        shadowPass.depthAttachment.storeAction = .store
-        shadowPass.depthAttachment.clearDepth = 1.0
-        if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: shadowPass) {
-            enc.label = "Shadow"
-            enc.setRenderPipelineState(shadowPipeline)
-            enc.setDepthStencilState(shadowDepthState)
-            enc.setVertexBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-            for batch in staticBatches { drawShadow(enc, mesh: batch.mesh, model: .identity) }
-            for v in vehicles { for (_, mesh) in vehicleMeshes(for: v.specIndex) { drawShadow(enc, mesh: mesh, model: v.model) } }
-            for c in characters {
-                let body = characterBody(c.bodyIndex)
-                for part in c.parts {
-                    if let mesh = characterMesh(bodyIndex: c.bodyIndex, body: body, part: part.part, layer: part.layer) {
-                        drawShadow(enc, mesh: mesh, model: c.root * part.model)
+        // 1. Cascaded shadow maps: a tight near cascade around the camera target for crisp
+        // contact shadows, and the wide far cascade for the street grid.
+        let shadowCascades: [(texture: MTLTexture, viewProjection: Mat4, label: String)] = [
+            (nearShadowTexture, frame.nearLightViewProjection, "ShadowNear"),
+            (shadowTexture, frame.lightViewProjection, "ShadowFar")
+        ]
+        for cascade in shadowCascades {
+            let shadowPass = MTLRenderPassDescriptor()
+            shadowPass.depthAttachment.texture = cascade.texture
+            shadowPass.depthAttachment.loadAction = .clear
+            shadowPass.depthAttachment.storeAction = .store
+            shadowPass.depthAttachment.clearDepth = 1.0
+            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: shadowPass) {
+                enc.label = cascade.label
+                enc.setRenderPipelineState(shadowPipeline)
+                enc.setDepthStencilState(shadowDepthState)
+                var shadowFrame = frame
+                shadowFrame.lightViewProjection = cascade.viewProjection
+                enc.setVertexBytes(&shadowFrame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                for batch in staticBatches { drawShadow(enc, mesh: batch.mesh, model: .identity) }
+                for v in vehicles where v.distance < 160 {
+                    for (_, mesh) in vehicleMeshes(for: v.specIndex) { drawShadow(enc, mesh: mesh, model: v.model) }
+                }
+                for c in characters where c.distance < 60 {
+                    let body = characterBody(c.bodyIndex)
+                    for part in c.parts where isCharacterPartVisible(part.part, layer: part.layer, distance: c.distance) {
+                        if let mesh = characterMesh(bodyIndex: c.bodyIndex, body: body, part: part.part, layer: part.layer) {
+                            drawShadow(enc, mesh: mesh, model: c.root * part.model)
+                        }
                     }
                 }
+                enc.endEncoding()
             }
-            enc.endEncoding()
         }
 
         // 2. Scene pass.
@@ -352,15 +444,25 @@ public final class Renderer {
         scenePass.colorAttachments[0].storeAction = samples > 1 ? .multisampleResolve : .store
         scenePass.colorAttachments[0].texture = sceneMSAA ?? resolved
         scenePass.colorAttachments[0].resolveTexture = samples > 1 ? resolved : nil
+        // The G-buffer stores geometry (normal, roughness, depth), not colour: a standard MSAA
+        // resolve averages foreground and background samples at every silhouette, producing
+        // depth/normals that lie on neither surface. Resolve it with the nearest-sample compute
+        // kernel when available, and fall back to the hardware resolve otherwise.
+        let resolveGBuffer = samples > 1 && gbufferResolvePipeline != nil
         scenePass.colorAttachments[1].loadAction = .clear
         scenePass.colorAttachments[1].clearColor = MTLClearColor(red: 0.5, green: 0.5, blue: 0.0, alpha: 1.0)
-        scenePass.colorAttachments[1].storeAction = samples > 1 ? .multisampleResolve : .store
+        scenePass.colorAttachments[1].storeAction = samples > 1 ? (resolveGBuffer ? .store : .multisampleResolve) : .store
         scenePass.colorAttachments[1].texture = gbufferMSAA ?? gbuffer
-        scenePass.colorAttachments[1].resolveTexture = samples > 1 ? gbuffer : nil
+        scenePass.colorAttachments[1].resolveTexture = (samples > 1 && !resolveGBuffer) ? gbuffer : nil
         scenePass.depthAttachment.loadAction = .clear
         scenePass.depthAttachment.clearDepth = 1.0
-        scenePass.depthAttachment.storeAction = .store
         scenePass.depthAttachment.texture = depth
+        if samples > 1 {
+            scenePass.depthAttachment.resolveTexture = neuralDepth
+            scenePass.depthAttachment.storeAction = .multisampleResolve
+        } else {
+            scenePass.depthAttachment.storeAction = .store
+        }
 
         guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: scenePass) else {
             commandBuffer.commit()
@@ -372,6 +474,7 @@ public final class Renderer {
         enc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
         enc.setFragmentBytes(&reflUniforms, length: MemoryLayout<ReflectionUniforms>.stride, index: 3)
         enc.setFragmentTexture(shadowTexture, index: 3)
+        enc.setFragmentTexture(nearShadowTexture, index: 6)
 
         enc.setRenderPipelineState(skyPipeline)
         enc.setDepthStencilState(skyDepthState)
@@ -384,14 +487,14 @@ public final class Renderer {
             draw(enc, mesh: batch.mesh, descriptor: batch.material.descriptor(in: textures), model: .identity, ao: aoTarget, aoScale: aoScale)
         }
         for v in vehicles {
-            for (part, mesh) in vehicleMeshes(for: v.specIndex) {
+            for (part, mesh) in vehicleMeshes(for: v.specIndex) where isVehiclePartVisible(part, distance: v.distance) {
                 let d = part.descriptor(paint: v.paint, brakeLights: v.brake, flash: v.flash, emergency: v.emergency, textures: textures)
                 draw(enc, mesh: mesh, descriptor: d, model: v.model, ao: aoTarget, aoScale: aoScale)
             }
         }
         for c in characters {
             let body = characterBody(c.bodyIndex)
-            for part in c.parts {
+            for part in c.parts where isCharacterPartVisible(part.part, layer: part.layer, distance: c.distance) {
                 guard let mesh = characterMesh(bodyIndex: c.bodyIndex, body: body, part: part.part, layer: part.layer) else { continue }
                 let d = CharacterMeshBuilder.descriptor(body: body, layer: part.layer, textures: textures)
                 draw(enc, mesh: mesh, descriptor: d, model: c.root * part.model, ao: aoTarget, aoScale: aoScale)
@@ -413,6 +516,32 @@ public final class Renderer {
             }
         }
         enc.endEncoding()
+
+        // 2a. Resolve the MSAA G-buffer by nearest sample before any pass reads it as geometry.
+        if resolveGBuffer, let gmsaa = gbufferMSAA, let resolvePipe = gbufferResolvePipeline,
+           let cenc = commandBuffer.makeComputeCommandEncoder() {
+            cenc.label = "ResolveGBuffer"
+            cenc.setComputePipelineState(resolvePipe)
+            cenc.setTexture(gmsaa, index: 0)
+            cenc.setTexture(gbuffer, index: 1)
+            let tw = resolvePipe.threadExecutionWidth
+            let th = resolvePipe.maxTotalThreadsPerThreadgroup / tw
+            cenc.dispatchThreads(MTLSize(width: iw, height: ih, depth: 1), threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
+            cenc.endEncoding()
+        }
+
+        // 2a. Screen-space ambient occlusion (half resolution) from the G-buffer.
+        if let aoEnc = postEncoder(commandBuffer, target: ssao, label: "SSAO") {
+            var aoUniforms = ReflectionUniforms()
+            aoUniforms.params = SIMD4<Float>(0.85, 0, 1.0, 0)
+            aoUniforms.screen = SIMD4<Float>(Float(ssao.width), Float(ssao.height), Renderer.farPlane, 0)
+            aoEnc.setRenderPipelineState(ssaoPipeline)
+            aoEnc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            aoEnc.setFragmentBytes(&aoUniforms, length: MemoryLayout<ReflectionUniforms>.stride, index: 2)
+            aoEnc.setFragmentTexture(gbuffer, index: 0)
+            aoEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            aoEnc.endEncoding()
+        }
 
         // 2b. Reflections.
         if let enc = postEncoder(commandBuffer, target: reflected, label: "Reflections") {
@@ -437,8 +566,20 @@ public final class Renderer {
 
         let halfW = Float(max(bloomA.width, 1)), halfH = Float(max(bloomA.height, 1))
         var post = PostUniforms()
-        post.params = SIMD4<Float>(1.05, 0.85, 0, 0)
+        let nightFactor = frame.weather.y
+        let camFwd = EmberCore.normalize(camera.target - camera.eye)
+        var motionAmount: Float = 0
+        if let pe = prevCameraEye, let pf = prevCameraForward {
+            let moved = distance(camera.eye, pe)
+            let turned = Float(acos(Double(clamp(dot(camFwd, pf), -1, 1))))
+            motionAmount = min(0.6, moved * 0.14 + turned * 0.55)
+        }
+        prevCameraEye = camera.eye
+        prevCameraForward = camFwd
+        let focusDistance = max(2, min(120, distance(camera.eye, camera.target)))
+        post.params = SIMD4<Float>(1.05 + 0.22 * nightFactor, 0.85, 0, 0)
         post.params2 = SIMD4<Float>(1.0, 0.6, aspect, 0.28)
+        post.params3 = SIMD4<Float>(focusDistance, 0.26, motionAmount, 0.035)
 
         if let enc = postEncoder(commandBuffer, target: bloomA, label: "BloomBright") {
             enc.setRenderPipelineState(brightPipeline)
@@ -464,42 +605,53 @@ public final class Renderer {
             enc.endEncoding()
         }
 
-        // 6. Composite.
-        if useNeural, let ldr = ensureLDR(width: iw, height: ih), let compLDR = compositePipelineLDR, let final = ensureFinal(width: outW, height: outH) {
-            let pass = MTLRenderPassDescriptor()
-            pass.colorAttachments[0].texture = ldr
-            pass.colorAttachments[0].loadAction = .dontCare
-            pass.colorAttachments[0].storeAction = .store
-            if let cenc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
-                cenc.label = "CompositeLDR"
-                cenc.setRenderPipelineState(compLDR)
-                cenc.setFragmentTexture(resolved, index: 0)
-                cenc.setFragmentTexture(bloomA, index: 1)
-                cenc.setFragmentTexture(reflected, index: 2)
-                cenc.setFragmentTexture(volumetrics, index: 3)
-                cenc.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
-                cenc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                cenc.endEncoding()
-            }
-            neuralOutputStage(commandBuffer: commandBuffer, np: np, ldr: ldr, final: final, depth: depth, gbuffer: gbuffer)
+        // 6. Composite. The final image always goes into an LDR texture first (then is copied
+        // into the drawable), so the frame-generation hook can sample exactly what is displayed.
+        guard let ldr = ensureLDR(width: iw, height: ih), let compLDR = compositePipelineLDR else {
+            commandBuffer.commit()
+            return
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = ldr
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        if let cenc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
+            cenc.label = "CompositeLDR"
+            cenc.setRenderPipelineState(compLDR)
+            cenc.setFragmentTexture(resolved, index: 0)
+            cenc.setFragmentTexture(bloomA, index: 1)
+            cenc.setFragmentTexture(reflected, index: 2)
+            cenc.setFragmentTexture(volumetrics, index: 3)
+            cenc.setFragmentTexture(ssao, index: 4)
+            cenc.setFragmentTexture(gbuffer, index: 5)
+            cenc.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
+            cenc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 2)
+            cenc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            cenc.endEncoding()
+        }
+        var motionTex: MTLTexture?
+        if useNeural || np.useFrameGen {
+            motionTex = encodeMotion(commandBuffer: commandBuffer, depth: neuralDepth, invVP: invCurrentVP, prevVP: prevVP)
+        }
+        let presentedTexture: MTLTexture
+        if useNeural, let final = ensureFinal(width: outW, height: outH) {
+            neuralOutputStage(commandBuffer: commandBuffer, np: np, ldr: ldr, final: final,
+                              depth: neuralDepth, gbuffer: gbuffer, motion: motionTex)
+            presentedTexture = final
             // Present: copy the neural output stage into the drawable.
             blitCopy(commandBuffer: commandBuffer, from: final, to: drawable.texture)
         } else {
-            outPass.colorAttachments[0].loadAction = .dontCare
-            outPass.colorAttachments[0].storeAction = .store
-            // When the drawable is larger than the internal composite, the plain composite path
-            // only runs at native size (useNeural is false at native size).
-            if let out = commandBuffer.makeRenderCommandEncoder(descriptor: outPass) {
-                out.label = "Composite"
-                out.setRenderPipelineState(compositePipeline)
-                out.setFragmentTexture(resolved, index: 0)
-                out.setFragmentTexture(bloomA, index: 1)
-                out.setFragmentTexture(reflected, index: 2)
-                out.setFragmentTexture(volumetrics, index: 3)
-                out.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
-                out.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                out.endEncoding()
-            }
+            presentedTexture = ldr
+            blitCopy(commandBuffer: commandBuffer, from: ldr, to: drawable.texture)
+        }
+        if np.useFrameGen {
+            let inputs = NeuralFrameGenInputs(
+                color: presentedTexture, depth: neuralDepth, motion: motionTex,
+                viewMatrix: lastViewMatrix, projectionMatrix: lastProjectionMatrix,
+                fieldOfViewDegrees: camera.fovYDegrees, nearPlane: Renderer.nearPlane,
+                farPlane: Renderer.farPlane, deltaTime: frameDelta,
+                width: presentedTexture.width, height: presentedTexture.height)
+            neuralHooks?.neuralFrameGenInputs(inputs, commandBuffer: commandBuffer)
         }
 
         // Read the real GPU frame time from the command buffer's own timestamps.
@@ -520,10 +672,8 @@ public final class Renderer {
     }
 
     /// MetalFX temporal upscale (or resample fallback) into `final`, then the detail pass.
-    private func neuralOutputStage(commandBuffer: MTLCommandBuffer, np: NeuralRenderParams, ldr: MTLTexture, final: MTLTexture, depth: MTLTexture, gbuffer: MTLTexture) {
-        var motionTex: MTLTexture?
-        if hasPrevFrame { motionTex = encodeMotion(commandBuffer: commandBuffer, depth: depth, invVP: lastFrameInvVP, prevVP: lastFramePrevVP) }
-        if np.useMetalFX, let m = motionTex, encodeMetalFX(commandBuffer: commandBuffer, input: ldr, depth: depth, motion: m, output: final) {
+    private func neuralOutputStage(commandBuffer: MTLCommandBuffer, np: NeuralRenderParams, ldr: MTLTexture, final: MTLTexture, depth: MTLTexture, gbuffer: MTLTexture, motion: MTLTexture?) {
+        if np.useMetalFX, let m = motion, encodeMetalFX(commandBuffer: commandBuffer, input: ldr, depth: depth, motion: m, gbuffer: gbuffer, output: final) {
             // MetalFX wrote `final`.
         } else {
             encodeBilinear(commandBuffer: commandBuffer, from: ldr, to: final)
@@ -567,10 +717,18 @@ public final class Renderer {
     private var detailPipeline: MTLComputePipelineState?
     private var motionPipeline: MTLComputePipelineState?
     private var metalFXScaler: AnyObject?
+    private var metalFXDenoisedScaler: AnyObject?
     private var metalFXEnabled = false
+    private var metalFXDenoisedEnabled = false
+    private var metalFXGuidePipeline: MTLComputePipelineState?
+    private var guideNormal: MTLTexture?
+    private var guideRoughness: MTLTexture?
     private var metalFXHistoryValid = false
+    private var metalFXDenoisedHistoryValid = false
     private var lastFrameInvVP: Mat4 = .identity
     private var lastFramePrevVP: Mat4 = .identity
+    private var lastViewMatrix: Mat4 = .identity
+    private var lastProjectionMatrix: Mat4 = .identity
     private var lastFrameTime: Float = 0
     private var lastFrameDelta: Float = 1.0 / 60.0
     private var lastJitterNDC: SIMD2<Float> = .zero
@@ -587,7 +745,21 @@ public final class Renderer {
         if let f = functions["ember_neural_detail"] { detailPipeline = try? device.makeComputePipelineState(function: f) }
         if let f = functions["ember_neural_motion"] { motionPipeline = try? device.makeComputePipelineState(function: f) }
         if let f = functions["ember_neural_ao"] { aoPipeline = try? device.makeComputePipelineState(function: f) }
+        if let f = functions["ember_metalfx_guides"] { metalFXGuidePipeline = try? device.makeComputePipelineState(function: f) }
         #if os(iOS) && !targetEnvironment(simulator)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let d = MTLFXTemporalDenoisedScalerDescriptor()
+            d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
+            d.colorTextureFormat = drawableFormat; d.depthTextureFormat = .depth32Float
+            d.motionTextureFormat = .rgba16Float; d.outputTextureFormat = drawableFormat
+            d.diffuseAlbedoTextureFormat = drawableFormat
+            d.specularAlbedoTextureFormat = drawableFormat
+            d.normalTextureFormat = .rgba16Float
+            d.roughnessTextureFormat = .r8Unorm
+            metalFXDenoisedEnabled = MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device)
+        }
+        #endif
         if #available(iOS 16.0, *) {
             let d = MTLFXTemporalScalerDescriptor()
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
@@ -652,10 +824,48 @@ public final class Renderer {
         return motion
     }
 
-    /// MetalFX temporal upscale (LDR internal -> full-size output). Returns false and leaves the
-    /// caller to run the bilinear fallback when MetalFX is not available for this device/size.
-    private func encodeMetalFX(commandBuffer: MTLCommandBuffer, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, output: MTLTexture) -> Bool {
+    /// Decodes signed world-space normals and linear roughness from the G-buffer into the guide
+    /// textures the MetalFX temporal denoised scaler evaluates.
+    private func encodeMetalFXGuides(commandBuffer: MTLCommandBuffer, gbuffer: MTLTexture) -> (normal: MTLTexture, roughness: MTLTexture)? {
+        guard let pipe = metalFXGuidePipeline,
+              let normal = ensureGuideNormal(width: gbuffer.width, height: gbuffer.height),
+              let roughness = ensureGuideRoughness(width: gbuffer.width, height: gbuffer.height),
+              let cenc = commandBuffer.makeComputeCommandEncoder() else { return nil }
+        cenc.label = "MetalFXGuides"
+        cenc.setComputePipelineState(pipe)
+        cenc.setTexture(gbuffer, index: 0)
+        cenc.setTexture(normal, index: 1)
+        cenc.setTexture(roughness, index: 2)
+        let tw = pipe.threadExecutionWidth, th = pipe.maxTotalThreadsPerThreadgroup / tw
+        cenc.dispatchThreads(MTLSize(width: gbuffer.width, height: gbuffer.height, depth: 1), threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
+        cenc.endEncoding()
+        return (normal, roughness)
+    }
+
+    private func ensureGuideNormal(width: Int, height: Int) -> MTLTexture? {
+        if let t = guideNormal, t.width == width, t.height == height { return t }
+        guideNormal = makeTexture("MetalFXNormal", format: .rgba16Float, width: width, height: height, usage: [.shaderRead, .shaderWrite])
+        return guideNormal
+    }
+
+    private func ensureGuideRoughness(width: Int, height: Int) -> MTLTexture? {
+        if let t = guideRoughness, t.width == width, t.height == height { return t }
+        guideRoughness = makeTexture("MetalFXRoughness", format: .r8Unorm, width: width, height: height, usage: [.shaderRead, .shaderWrite])
+        return guideRoughness
+    }
+
+    /// MetalFX temporal upscale (LDR internal -> full-size output). Uses the temporal denoised
+    /// scaler when available, falling back to the plain temporal scaler on older systems; returns
+    /// false and leaves the caller to run the bilinear fallback when MetalFX did not run.
+    private func encodeMetalFX(commandBuffer: MTLCommandBuffer, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, gbuffer: MTLTexture, output: MTLTexture) -> Bool {
         #if os(iOS) && !targetEnvironment(simulator)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if encodeMetalFXDenoised(commandBuffer: commandBuffer, input: input, depth: depth, motion: motion, gbuffer: gbuffer, output: output) {
+                return true
+            }
+        }
+        #endif
         guard #available(iOS 16.0, *), metalFXEnabled else { return false }
         if let s = metalFXScaler as? MTLFXTemporalScaler,
            s.inputWidth == input.width, s.inputHeight == input.height, s.outputWidth == output.width, s.outputHeight == output.height {
@@ -681,6 +891,65 @@ public final class Renderer {
         return false
         #endif
     }
+
+    #if os(iOS) && !targetEnvironment(simulator)
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    private func encodeMetalFXDenoised(commandBuffer: MTLCommandBuffer, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, gbuffer: MTLTexture, output: MTLTexture) -> Bool {
+        guard metalFXDenoisedEnabled, let guides = encodeMetalFXGuides(commandBuffer: commandBuffer, gbuffer: gbuffer) else { return false }
+        if let s = metalFXDenoisedScaler as? MTLFXTemporalDenoisedScaler,
+           s.inputWidth == input.width, s.inputHeight == input.height, s.outputWidth == output.width, s.outputHeight == output.height {
+            configureMetalFXDenoised(s, input: input, depth: depth, motion: motion, output: output, normal: guides.normal, roughness: guides.roughness)
+            s.encode(commandBuffer: commandBuffer)
+            return true
+        }
+        let d = MTLFXTemporalDenoisedScalerDescriptor()
+        d.inputWidth = input.width; d.inputHeight = input.height
+        d.outputWidth = output.width; d.outputHeight = output.height
+        d.colorTextureFormat = input.pixelFormat
+        d.depthTextureFormat = depth.pixelFormat
+        d.motionTextureFormat = motion.pixelFormat
+        d.outputTextureFormat = output.pixelFormat
+        d.diffuseAlbedoTextureFormat = input.pixelFormat
+        d.specularAlbedoTextureFormat = input.pixelFormat
+        d.normalTextureFormat = guides.normal.pixelFormat
+        d.roughnessTextureFormat = guides.roughness.pixelFormat
+        guard let s = d.makeTemporalDenoisedScaler(device: device) else { return false }
+        metalFXDenoisedScaler = s
+        metalFXDenoisedHistoryValid = false
+        configureMetalFXDenoised(s, input: input, depth: depth, motion: motion, output: output, normal: guides.normal, roughness: guides.roughness)
+        s.encode(commandBuffer: commandBuffer)
+        return true
+    }
+
+    @available(iOS 26.0, *)
+    private func configureMetalFXDenoised(_ s: MTLFXTemporalDenoisedScaler, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, output: MTLTexture, normal: MTLTexture, roughness: MTLTexture) {
+        s.colorTexture = input
+        s.depthTexture = depth
+        s.motionTexture = motion
+        s.outputTexture = output
+        // This engine is rasterised, so the current colour buffer doubles as the albedo guide and
+        // the signed world normals / linear roughness come from the G-buffer guide pass.
+        s.diffuseAlbedoTexture = input
+        s.specularAlbedoTexture = input
+        s.normalTexture = normal
+        s.roughnessTexture = roughness
+        // Motion vectors are in input pixels; the scaler wants UV-space motion.
+        s.motionVectorScaleX = Float(input.width)
+        s.motionVectorScaleY = Float(input.height)
+        // Cancel the sub-pixel jitter applied to the projection (NDC offset -> pixel offset).
+        s.jitterOffsetX = lastJitterNDC.x * 0.5 * Float(input.width)
+        s.jitterOffsetY = lastJitterNDC.y * 0.5 * Float(input.height)
+        s.isDepthReversed = false
+        s.preExposure = 1.0
+        s.shouldResetHistory = !metalFXDenoisedHistoryValid
+        s.fence = nil
+        s.worldToViewMatrix = simd_float4x4(columns: (lastViewMatrix.c0, lastViewMatrix.c1, lastViewMatrix.c2, lastViewMatrix.c3))
+        s.viewToClipMatrix = simd_float4x4(columns: (lastProjectionMatrix.c0, lastProjectionMatrix.c1, lastProjectionMatrix.c2, lastProjectionMatrix.c3))
+        metalFXDenoisedHistoryValid = true
+    }
+    #endif
+    #endif
 
     #if os(iOS) && !targetEnvironment(simulator)
     @available(iOS 16.0, *)
@@ -763,6 +1032,24 @@ public final class Renderer {
 
     // MARK: - Dynamic mesh caches
 
+    private func isCharacterPartVisible(_ part: RigPart, layer: RigLayer, distance: Float) -> Bool {
+        if distance > 55 { return layer != .eyes && layer != .hairSide && layer != .accent && layer != .hat }
+        if distance > 26 { return layer != .eyes && layer != .hairSide }
+        return true
+    }
+
+    private func isVehiclePartVisible(_ part: VehiclePart, distance: Float) -> Bool {
+        if distance <= 95 { return true }
+        switch part {
+        case .trim, .chrome, .cargo, .sign, .stripeRed: return false
+        default: return true
+        }
+    }
+
+    private func mix3(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> {
+        a + (b - a) * t
+    }
+
     private func vehicleMeshes(for specIndex: Int) -> [(part: VehiclePart, mesh: StaticMesh)] {
         let n = VehicleCatalog.count
         let idx = ((specIndex % n) + n) % n
@@ -809,7 +1096,10 @@ public final class Renderer {
     private func makeFrame(camera: CameraState, aspect: Float, time: Float, jitter: SIMD2<Float>) -> FrameUniforms {
         let fov = camera.fovYDegrees * Float.pi / 180
         let view = Mat4.lookAt(eye: camera.eye, target: camera.target, up: Vec3(0, 1, 0))
-        var proj = Mat4.perspective(fovYRadians: fov, aspect: aspect, near: 0.2, far: Renderer.farPlane)
+        var proj = Mat4.perspective(fovYRadians: fov, aspect: aspect, near: Renderer.nearPlane, far: Renderer.farPlane)
+        // Unjittered camera matrices for the MetalFX denoised scaler guides.
+        lastViewMatrix = view
+        lastProjectionMatrix = proj
         if jitter.x != 0 || jitter.y != 0 {
             // Sub-pixel jitter in clip space: offset the projection translation terms.
             proj.c2.x += jitter.x
@@ -817,20 +1107,39 @@ public final class Renderer {
         }
         let tanHalf = ftan(fov * 0.5)
 
+        // Slow day/night cycle (40 minutes) starting in the late-afternoon golden hour, plus a
+        // periodic weather wave that brings rain and wet surfaces.
+        let dayCycle = (time / 2400 + 0.4285).truncatingRemainder(dividingBy: 1)
+        let sunHeight = fsin(dayCycle * 6.2831853) * 0.92
+        let daylight = smoothstep(-0.10, 0.16, sunHeight)
+        let night = 1 - daylight
+        let elevation = asin(Double(clamp(sunHeight, -0.98, 0.98)))
+        let sunDirection = EmberCore.normalize(sunAzimuth * Float(cos(elevation)) + Vec3(0, 1, 0) * Float(sin(elevation)))
+        let sunLight = EmberCore.normalize(Vec3(sunDirection.x, max(sunDirection.y, 0.06), sunDirection.z))
+        let lightDir = EmberCore.normalize(sunLight * max(daylight, 0.001) + moonDir * max(night, 0.001))
+
+        let weatherWave = 0.5 + 0.5 * fsin(time * 0.013 - 0.161)
+        let rain = smoothstep(0.55, 0.82, weatherWave)
+        let wetness = smoothstep(0.40, 0.78, weatherWave)
+
         var f = FrameUniforms()
         f.viewProjection = proj * view
 
-        // Shadow camera follows the camera target, snapped to the shadow texel grid.
-        let snap = (shadowHalfExtent * 2) / Float(Renderer.shadowSize)
-        let focus = Vec3(
-            (camera.target.x / snap).rounded() * snap,
-            0,
-            (camera.target.z / snap).rounded() * snap
-        )
-        let lightEye = focus + sunDir * 150
-        let lightView = Mat4.lookAt(eye: lightEye, target: focus, up: Vec3(0, 1, 0))
-        let lightProj = Mat4.orthographic(halfExtent: shadowHalfExtent, near: 1, far: 340)
-        f.lightViewProjection = lightProj * lightView
+        // Cascaded shadow cameras (near + far), each snapped to its own texel grid.
+        func lightMatrix(halfExtent: Float, size: Int) -> Mat4 {
+            let snap = (halfExtent * 2) / Float(size)
+            let focus = Vec3(
+                (camera.target.x / snap).rounded() * snap,
+                0,
+                (camera.target.z / snap).rounded() * snap
+            )
+            let lightEye = focus + lightDir * 150
+            let lightView = Mat4.lookAt(eye: lightEye, target: focus, up: Vec3(0, 1, 0))
+            let lightProj = Mat4.orthographic(halfExtent: halfExtent, near: 1, far: 340)
+            return lightProj * lightView
+        }
+        f.lightViewProjection = lightMatrix(halfExtent: shadowHalfExtent, size: Renderer.shadowSize)
+        f.nearLightViewProjection = lightMatrix(halfExtent: nearShadowHalfExtent, size: Renderer.nearShadowSize)
 
         f.cameraPos = SIMD4<Float>(camera.eye.x, camera.eye.y, camera.eye.z, time)
         let fwd = EmberCore.normalize(camera.target - camera.eye)
@@ -840,12 +1149,26 @@ public final class Renderer {
         f.cameraRight = SIMD4<Float>(right.x, right.y, right.z, tanHalf)
         f.cameraUp = SIMD4<Float>(up.x, up.y, up.z, 0)
 
-        // Late afternoon: warm low sun, cool sky fill, light warm haze.
-        f.sunDir = SIMD4<Float>(sunDir.x, sunDir.y, sunDir.z, 3.2)
-        f.sunColor = SIMD4<Float>(1.0, 0.84, 0.64, 1.0)
-        f.skyColor = SIMD4<Float>(0.36, 0.54, 0.94, 0.92)
-        f.groundColor = SIMD4<Float>(0.30, 0.27, 0.24, 0)
-        f.fogColor = SIMD4<Float>(0.82, 0.66, 0.54, 0.00042)
+        let high = smoothstep(0.15, 0.55, sunHeight)
+        let golden = (1 - high) * daylight
+        let sunCol = mix3(SIMD3<Float>(1.0, 0.84, 0.64), SIMD3<Float>(1.0, 0.96, 0.90), high)
+        let moonCol = SIMD3<Float>(0.58, 0.70, 1.0)
+        let lightCol = mix3(sunCol, moonCol, night)
+        let intensity = (3.2 * daylight + 0.65 * night) * (1 - 0.5 * rain)
+        let daySky = mix3(SIMD3<Float>(0.34, 0.54, 0.94), SIMD3<Float>(0.42, 0.38, 0.62), golden * 0.45)
+        let sky = mix3(daySky, SIMD3<Float>(0.050, 0.080, 0.185), night)
+        let ground = mix3(SIMD3<Float>(0.30, 0.27, 0.24), SIMD3<Float>(0.035, 0.038, 0.060), night)
+        let fogDay = mix3(SIMD3<Float>(0.76, 0.74, 0.78), SIMD3<Float>(0.84, 0.62, 0.48), golden * 0.9)
+        let fogCol = mix3(fogDay, SIMD3<Float>(0.035, 0.048, 0.10), night)
+        let fogDensity = 0.00038 + 0.00014 * golden + 0.00042 * rain + 0.00030 * night
+        let ambient = 0.92 * daylight + 0.48 * night
+
+        f.sunDir = SIMD4<Float>(lightDir.x, lightDir.y, lightDir.z, intensity)
+        f.sunColor = SIMD4<Float>(lightCol.x, lightCol.y, lightCol.z, 1.0)
+        f.skyColor = SIMD4<Float>(sky.x, sky.y, sky.z, ambient)
+        f.groundColor = SIMD4<Float>(ground.x, ground.y, ground.z, 0)
+        f.fogColor = SIMD4<Float>(fogCol.x, fogCol.y, fogCol.z, fogDensity)
+        f.weather = SIMD4<Float>(wetness, night, rain, 0)
         return f
     }
 }

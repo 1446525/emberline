@@ -161,8 +161,23 @@ final class GameEngine {
 
         guard let renderer else { return }
         let cam = session.camera
-        let snapshot = session.snapshot(cameraEye: cam.eye)
-        renderer.draw(in: view, camera: cam, time: Float(now - startTime), snapshot: snapshot)
+        var drawFrame = true
+        if let neural {
+            neural.noteDisplayTick(now)
+            if hud.paused {
+                neural.cancelPendingGeneration()
+            } else if neural.presentGeneratedFrameIfReady(in: view) {
+                // An interpolated frame was presented for the last rendered pair; render next tick.
+                drawFrame = false
+            } else if neural.shouldHoldRender(now: now) {
+                // Hold the next render for a few ticks so the interpolated frame is presented in
+                // order between the two rendered frames it was computed from (no snap-back flicker).
+                drawFrame = false
+            }
+        }
+        if drawFrame {
+            renderer.draw(in: view, camera: cam, time: Float(now - startTime), snapshot: session.snapshot(cameraEye: cam.eye))
+        }
         // Publish the real overlay snapshot to the HUD at 4 Hz (the monitor itself throttles).
         if let neural {
             neural.noteSimulationFPS(Double(hud.fps))

@@ -49,7 +49,8 @@ extension SceneMaterial {
         case .lawn:
             return surface("lawn", tint: SIMD4<Float>(0.95, 0.97, 0.90, 1), roughness: 1.0, tiling: 8.0)
         case .water:
-            return solid(0.035, 0.105, 0.15, roughness: 0.07, metallic: 0.35)
+            // baseColor alpha 0 marks an animated water surface for the scene shader.
+            return MaterialDescriptor(albedo: textures.white, normal: nil, emissive: nil, baseColor: SIMD4<Float>(0.035, 0.105, 0.15, 0), roughness: 0.07, metallic: 0.35, hasAlbedo: false, hasNormal: false, emissiveStrength: 0)
         case .markingWhite:
             return solid(0.86, 0.86, 0.82, roughness: 0.5)
         case .markingYellow:
@@ -97,7 +98,7 @@ extension SceneMaterial {
         case .fountainStone:
             return surface("concrete", tint: SIMD4<Float>(0.88, 0.85, 0.78, 1), roughness: 1.0, tiling: 1.5)
         case .fountainWater:
-            return solid(0.10, 0.30, 0.42, roughness: 0.05, metallic: 0.3, emissive: 0.15)
+            return MaterialDescriptor(albedo: textures.white, normal: nil, emissive: textures.white, baseColor: SIMD4<Float>(0.10, 0.30, 0.42, 0), roughness: 0.05, metallic: 0.3, hasAlbedo: false, hasNormal: false, emissiveStrength: 0.15)
         case .container(let i):
             let colors: [(Float, Float, Float)] = [(0.07, 0.20, 0.42), (0.46, 0.10, 0.08), (0.70, 0.30, 0.07), (0.05, 0.34, 0.36), (0.12, 0.32, 0.15)]
             let c = colors[Int(i) % colors.count]
@@ -204,18 +205,18 @@ enum WorldMeshBuilder {
         }
         do {
             var ring: [Vec2] = []
-            for i in 0..<36 {
-                let a = Float(i) / 36 * Float.pi * 2
+            for i in 0..<144 {
+                let a = Float(i) / 144 * Float.pi * 2
                 ring.append(Vec2(RA.x + fcos(a) * (raOut + 2.2), RA.y + fsin(a) * (raOut + 2.2)))
             }
             var sw = buckets[.sidewalk] ?? GeometryBuilder()
             sw.addRibbon(points: ring, halfWidth: 2.2, y: 0.11, uvScale: 1.0 / 4.0, closed: true)
             buckets[.sidewalk] = sw
             var curb = buckets[.curb] ?? GeometryBuilder()
-            curb.addCylinder(center: Vec3(RA.x, 0.11, RA.y), radiusBottom: raIn, radiusTop: raIn, height: 0.22, segments: 28, axis: .y, caps: true)
+            curb.addCylinder(center: Vec3(RA.x, 0.11, RA.y), radiusBottom: raIn, radiusTop: raIn, height: 0.22, segments: 128, axis: .y, caps: true)
             buckets[.curb] = curb
             var lawn = buckets[.lawn] ?? GeometryBuilder()
-            lawn.addCylinder(center: Vec3(RA.x, 0.19, RA.y), radiusBottom: raIn - 0.7, radiusTop: raIn - 0.7, height: 0.14, segments: 28, axis: .y, caps: true)
+            lawn.addCylinder(center: Vec3(RA.x, 0.19, RA.y), radiusBottom: raIn - 0.7, radiusTop: raIn - 0.7, height: 0.14, segments: 128, axis: .y, caps: true)
             buckets[.lawn] = lawn
         }
 
@@ -516,16 +517,20 @@ enum WorldMeshBuilder {
             }
             if idx % 3 == 0 && rd > 12 {
                 local.add(.trim) { g in
-                    // Rooftop water tank.
+                    // Rooftop water tank: lathed staves, rim bands and a conical cap.
                     let tx = rw * 0.24, tz = -rd * 0.24
-                    g.addCylinder(center: Vec3(tx, ry + 2.0, tz), radiusBottom: 1.15, radiusTop: 1.15, height: 2.4, segments: 12, axis: .y, caps: true)
-                    g.addCylinder(center: Vec3(tx, ry + 3.35, tz), radiusBottom: 1.25, radiusTop: 0.2, height: 0.5, segments: 12, axis: .y, caps: true)
+                    g.addLathe(center: Vec3(tx, ry, tz), profile: [
+                        LathePoint(0.0, 0.0), LathePoint(1.18, 0.0), LathePoint(1.18, 0.16), LathePoint(1.15, 0.22),
+                        LathePoint(1.15, 1.10), LathePoint(1.19, 1.14), LathePoint(1.15, 1.20), LathePoint(1.15, 2.18),
+                        LathePoint(1.21, 2.22), LathePoint(1.21, 2.36), LathePoint(1.10, 2.42), LathePoint(1.32, 2.60),
+                        LathePoint(0.55, 2.95), LathePoint(0.18, 3.06), LathePoint(0.0, 3.08),
+                    ], segments: 48, profileSubdivisions: 4)
                 }
             }
             if h > 55 {
                 let mastTop = ry + (isSpire ? 26 : 9)
                 local.add(.trimDark) { g in
-                    g.addCylinder(center: Vec3(0, (ry + mastTop) * 0.5, 0), radiusBottom: 0.16, radiusTop: 0.05, height: mastTop - ry, segments: 6, axis: .y, caps: false)
+                    g.addCylinder(center: Vec3(0, (ry + mastTop) * 0.5, 0), radiusBottom: 0.16, radiusTop: 0.05, height: mastTop - ry, segments: 24, axis: .y, caps: false)
                 }
                 local.add(.sign(2)) { g in
                     g.addBox(minX: -0.16, maxX: 0.16, minZ: -0.16, maxZ: 0.16, y0: mastTop - 0.3, y1: mastTop + 0.05)
@@ -547,89 +552,153 @@ enum WorldMeshBuilder {
 
     private static func buildLamp(_ local: inout LocalParts) {
         local.add(.lampPole) { g in
-            g.addCylinder(center: Vec3(0, 2.9, 0), radiusBottom: 0.11, radiusTop: 0.07, height: 5.8, segments: 8, axis: .y, caps: true)
-            g.addBox(minX: -0.05, maxX: 0.05, minZ: 0, maxZ: 1.7, y0: 5.72, y1: 5.82)
-            g.addBox(minX: -0.36, maxX: 0.36, minZ: 1.25, maxZ: 1.85, y0: 5.6, y1: 5.78)
+            // Fluted cast base, tapered post, swept swan-neck arm and rounded luminaire head.
+            g.addLathe(center: Vec3(0, 0, 0), profile: [
+                LathePoint(0.24, 0.0), LathePoint(0.24, 0.08), LathePoint(0.19, 0.14), LathePoint(0.17, 0.42),
+                LathePoint(0.115, 0.55), LathePoint(0.095, 2.4), LathePoint(0.075, 4.9), LathePoint(0.070, 5.55),
+                LathePoint(0.085, 5.66), LathePoint(0.055, 5.74), LathePoint(0.055, 5.82), LathePoint(0.0, 5.84),
+            ], segments: 48, profileSubdivisions: 4)
+            g.addTube(points: [
+                Vec3(0, 5.62, 0), Vec3(0, 6.02, 0.18), Vec3(0, 6.20, 0.62), Vec3(0, 6.24, 1.18), Vec3(0, 6.16, 1.56),
+            ], radius: 0.060, segments: 28, pathSubdivisions: 6)
+            g.addRoundedBox(center: Vec3(0, 6.08, 1.70), size: Vec3(0.76, 0.22, 0.52), radius: 0.09, filletSegments: 8, faceSegments: 4)
+            g.addEllipsoid(center: Vec3(0, 6.21, 1.70), radii: Vec3(0.40, 0.13, 0.28), segments: 40, rings: 20)
         }
         local.add(.lampGlow) { g in
-            g.addBox(minX: -0.30, maxX: 0.30, minZ: 1.32, maxZ: 1.78, y0: 5.5, y1: 5.62)
+            g.addEllipsoid(center: Vec3(0, 5.94, 1.70), radii: Vec3(0.30, 0.075, 0.19), segments: 40, rings: 20)
         }
     }
 
     private static func buildTree(_ local: inout LocalParts, scale: Float) {
         let s = scale
         local.add(.treeTrunk) { g in
-            g.addCylinder(center: Vec3(0, 1.5 * s, 0), radiusBottom: 0.24 * s, radiusTop: 0.14 * s, height: 3.0 * s, segments: 8, axis: .y, caps: false)
-            g.addCylinder(center: Vec3(0.3 * s, 3.1 * s, 0.1 * s), radiusBottom: 0.09 * s, radiusTop: 0.05 * s, height: 1.3 * s, segments: 6, axis: .y, caps: false)
+            // Flared root, tapered trunk and five swept branches reaching into the canopy.
+            g.addLathe(center: Vec3(0, 0, 0), profile: [
+                LathePoint(0.38 * s, 0.0), LathePoint(0.32 * s, 0.16 * s), LathePoint(0.25 * s, 0.48 * s),
+                LathePoint(0.21 * s, 1.2 * s), LathePoint(0.18 * s, 2.2 * s), LathePoint(0.15 * s, 3.1 * s),
+                LathePoint(0.10 * s, 3.75 * s), LathePoint(0.0, 3.85 * s),
+            ], segments: 36, profileSubdivisions: 4)
+            let branches: [(Vec3, Vec3, Vec3, Float)] = [
+                (Vec3(0.0, 2.5, 0.0), Vec3(0.70, 3.20, 0.30), Vec3(1.35, 4.05, 0.55), 0.105),
+                (Vec3(0.0, 2.9, 0.0), Vec3(-0.65, 3.50, -0.25), Vec3(-1.30, 4.20, -0.50), 0.100),
+                (Vec3(0.0, 2.2, 0.0), Vec3(0.15, 2.90, -0.70), Vec3(0.30, 3.70, -1.35), 0.095),
+                (Vec3(0.0, 3.1, 0.0), Vec3(0.35, 3.80, 0.55), Vec3(0.70, 4.75, 1.05), 0.085),
+                (Vec3(0.0, 3.35, 0.0), Vec3(-0.40, 4.10, 0.35), Vec3(-0.85, 5.15, 0.65), 0.080),
+            ]
+            for b in branches {
+                g.addTube(points: [b.0 * s, b.1 * s, b.2 * s], radius: b.3 * s, segments: 24, caps: false, pathSubdivisions: 5)
+            }
         }
-        local.add(.treeLeavesA) { g in
-            g.addEllipsoid(center: Vec3(0, 4.9 * s, 0), radii: Vec3(1.9, 1.7, 1.9) * s, segments: 10, rings: 6)
-            g.addEllipsoid(center: Vec3(1.1 * s, 4.0 * s, 0.4 * s), radii: Vec3(1.2, 1.0, 1.2) * s, segments: 8, rings: 5)
-        }
-        local.add(.treeLeavesB) { g in
-            g.addEllipsoid(center: Vec3(-0.9 * s, 4.3 * s, -0.5 * s), radii: Vec3(1.5, 1.25, 1.4) * s, segments: 8, rings: 5)
-            g.addEllipsoid(center: Vec3(0.2 * s, 5.9 * s, 0.3 * s), radii: Vec3(1.25, 1.1, 1.3) * s, segments: 8, rings: 5)
-            g.addEllipsoid(center: Vec3(0.4 * s, 3.8 * s, -1.0 * s), radii: Vec3(1.1, 0.9, 1.1) * s, segments: 8, rings: 5)
+        // Dense canopy: sixteen overlapping high-resolution foliage clumps.
+        let clumps: [(x: Float, y: Float, z: Float, r: Float)] = [
+            (0.00, 5.15, 0.00, 1.85), (1.35, 4.45, 0.45, 1.35), (-1.30, 4.75, -0.50, 1.45),
+            (0.40, 6.15, 0.25, 1.35), (0.55, 4.10, -1.15, 1.15), (-0.15, 4.45, 1.45, 1.25),
+            (1.65, 5.35, -0.25, 1.05), (-1.65, 5.50, 0.20, 1.10), (0.15, 5.75, -1.45, 1.20),
+            (1.00, 4.90, 1.15, 1.00), (-0.95, 4.45, -1.35, 1.00), (0.90, 6.05, -0.85, 0.95),
+            (-0.85, 6.10, 0.85, 0.95), (0.15, 3.95, 0.55, 1.05), (2.05, 4.75, 0.65, 0.80),
+            (-2.00, 4.90, -0.15, 0.82),
+        ]
+        for (i, c) in clumps.enumerated() {
+            let material: SceneMaterial = i % 2 == 0 ? .treeLeavesA : .treeLeavesB
+            local.add(material) { g in
+                g.addEllipsoid(center: Vec3(c.x * s, c.y * s, c.z * s), radii: Vec3(c.r, c.r * 0.84, c.r) * s, segments: 24, rings: 14)
+            }
         }
     }
 
     private static func buildBench(_ local: inout LocalParts) {
         local.add(.lampPole) { g in
+            // Cast-iron frame: legs, back uprights, curved arm rests and support rails.
             for x in [-0.85, 0.85] as [Float] {
-                g.addBox(minX: x - 0.05, maxX: x + 0.05, minZ: -0.28, maxZ: 0.26, y0: 0.0, y1: 0.46)
-                g.addBox(minX: x - 0.05, maxX: x + 0.05, minZ: -0.32, maxZ: -0.24, y0: 0.42, y1: 0.94)
+                g.addRoundedBox(center: Vec3(x, 0.23, -0.01), size: Vec3(0.10, 0.46, 0.54), radius: 0.03, filletSegments: 4, faceSegments: 2)
+                g.addRoundedBox(center: Vec3(x, 0.68, -0.28), size: Vec3(0.10, 0.52, 0.10), radius: 0.03, filletSegments: 4, faceSegments: 2)
+                g.addTube(points: [Vec3(x, 0.46, -0.26), Vec3(x, 0.63, -0.05), Vec3(x, 0.64, 0.24), Vec3(x, 0.56, 0.30), Vec3(x, 0.46, 0.24)], radius: 0.032, segments: 20, pathSubdivisions: 5)
             }
-            g.addBox(minX: -0.9, maxX: 0.9, minZ: -0.3, maxZ: -0.22, y0: 0.72, y1: 0.78)
-            g.addBox(minX: -0.9, maxX: 0.9, minZ: -0.3, maxZ: -0.22, y0: 0.86, y1: 0.92)
+            for y in [0.40, 0.86] as [Float] {
+                g.addRoundedBox(center: Vec3(0, y, -0.30), size: Vec3(1.80, 0.055, 0.055), radius: 0.02, filletSegments: 4, faceSegments: 2)
+            }
+            g.addRoundedBox(center: Vec3(0, 0.17, 0), size: Vec3(1.72, 0.05, 0.06), radius: 0.02, filletSegments: 4, faceSegments: 2)
         }
         local.add(.benchWood) { g in
-            for k in 0..<3 {
-                let z = -0.22 + Float(k) * 0.16
-                g.addBox(minX: -0.92, maxX: 0.92, minZ: z, maxZ: z + 0.13, y0: 0.46, y1: 0.51)
+            for k in 0..<4 {
+                let z = -0.22 + Float(k) * 0.15
+                g.addRoundedBox(center: Vec3(0, 0.495, z), size: Vec3(1.86, 0.055, 0.125), radius: 0.018, filletSegments: 4, faceSegments: 2)
             }
-            g.addBox(minX: -0.92, maxX: 0.92, minZ: -0.34, maxZ: -0.26, y0: 0.94, y1: 0.99)
+            for k in 0..<3 {
+                let y = 0.66 + Float(k) * 0.15
+                g.addRoundedBox(center: Vec3(0, y, -0.335), size: Vec3(1.86, 0.115, 0.05), radius: 0.018, filletSegments: 4, faceSegments: 2)
+            }
         }
     }
 
     private static func buildHydrant(_ local: inout LocalParts) {
         local.add(.hydrantRed) { g in
-            g.addCylinder(center: Vec3(0, 0.4, 0), radiusBottom: 0.14, radiusTop: 0.12, height: 0.8, segments: 10, axis: .y, caps: true)
-            g.addCylinder(center: Vec3(0, 0.86, 0), radiusBottom: 0.16, radiusTop: 0.07, height: 0.16, segments: 10, axis: .y, caps: true)
-            g.addCylinder(center: Vec3(0, 0.56, 0), radiusBottom: 0.06, radiusTop: 0.06, height: 0.44, segments: 8, axis: .x, caps: true)
-            g.addCylinder(center: Vec3(0, 0.1, 0), radiusBottom: 0.2, radiusTop: 0.18, height: 0.2, segments: 10, axis: .y, caps: true)
+            // Lathed barrel with a stepped bonnet, side outlets, front pumper nozzle and top nut.
+            g.addLathe(center: Vec3(0, 0, 0), profile: [
+                LathePoint(0.21, 0.0), LathePoint(0.21, 0.06), LathePoint(0.19, 0.10), LathePoint(0.145, 0.14),
+                LathePoint(0.13, 0.42), LathePoint(0.13, 0.60), LathePoint(0.17, 0.64), LathePoint(0.17, 0.73),
+                LathePoint(0.14, 0.79), LathePoint(0.10, 0.84), LathePoint(0.07, 0.88), LathePoint(0.075, 0.93),
+                LathePoint(0.055, 0.96), LathePoint(0.0, 0.98),
+            ], segments: 36, profileSubdivisions: 4)
+            for sx in [-1.0, 1.0] as [Float] {
+                g.addRoundedBox(center: Vec3(sx * 0.165, 0.56, 0), size: Vec3(0.11, 0.16, 0.16), radius: 0.05, filletSegments: 6, faceSegments: 3)
+            }
+            g.addLathe(center: Vec3(0, 0.48, 0.11), profile: [
+                LathePoint(0.0, 0.0), LathePoint(0.095, 0.0), LathePoint(0.11, 0.035), LathePoint(0.095, 0.08), LathePoint(0.0, 0.08),
+            ], segments: 28, axis: .z, profileSubdivisions: 4)
         }
     }
 
     private static func buildContainer(_ local: inout LocalParts, scale: Float) {
         let mat = SceneMaterial.container(UInt8(abs(Int(scale * 100)) % 5))
         local.add(mat) { g in
-            g.addBox(minX: -3.05, maxX: 3.05, minZ: -1.22, maxZ: 1.22, y0: 0.02, y1: 2.6)
-        }
-        local.add(.trimDark) { g in
-            // Corner posts and door bars.
-            for x in [-3.02, 3.02] as [Float] {
-                for z in [-1.2, 1.2] as [Float] {
-                    g.addBox(minX: x - 0.08, maxX: x + 0.08, minZ: z - 0.08, maxZ: z + 0.08, y0: 0.02, y1: 2.62)
+            // Corrugated steel box: a rounded shell with raised ribs on the long sides and the roof.
+            g.addRoundedBox(center: Vec3(0, 1.31, 0), size: Vec3(6.10, 2.58, 2.44), radius: 0.10, filletSegments: 6, faceSegments: 3)
+            for sx in [-1.0, 1.0] as [Float] {
+                var z: Float = -1.02
+                while z <= 1.02 {
+                    g.addRoundedBox(center: Vec3(sx * 3.02, 1.31, z), size: Vec3(0.10, 2.32, 0.14), radius: 0.035, filletSegments: 2, faceSegments: 1)
+                    z += 0.30
                 }
             }
-            for x in [-0.5, 0.5] as [Float] {
-                g.addBox(minX: x - 0.35, maxX: x + 0.35, minZ: 1.22, maxZ: 1.27, y0: 0.12, y1: 2.5)
+            var x: Float = -2.85
+            while x <= 2.85 {
+                g.addRoundedBox(center: Vec3(x, 2.58, 0), size: Vec3(0.14, 0.07, 2.22), radius: 0.025, filletSegments: 2, faceSegments: 1)
+                x += 0.30
+            }
+        }
+        local.add(.trimDark) { g in
+            // Corner castings, door leaves and locking rods.
+            for x in [-3.02, 3.02] as [Float] {
+                for z in [-1.20, 1.20] as [Float] {
+                    g.addRoundedBox(center: Vec3(x, 1.31, z), size: Vec3(0.20, 2.62, 0.20), radius: 0.045, filletSegments: 4, faceSegments: 2)
+                }
+            }
+            for x in [-0.52, 0.52] as [Float] {
+                g.addRoundedBox(center: Vec3(x, 1.31, 1.235), size: Vec3(0.72, 2.42, 0.06), radius: 0.025, filletSegments: 4, faceSegments: 2)
+                g.addCapsule(center: Vec3(x, 1.31, 1.27), radius: 0.035, height: 2.30, segments: 24, capRings: 8, axis: .y)
             }
         }
     }
 
     private static func buildFountain(_ local: inout LocalParts) {
         local.add(.fountainStone) { g in
-            g.addCylinder(center: Vec3(0, 0.55, 0), radiusBottom: 2.3, radiusTop: 2.3, height: 0.9, segments: 24, axis: .y, caps: true)
-            g.addCylinder(center: Vec3(0, 0.32, 0), radiusBottom: 2.6, radiusTop: 2.6, height: 0.22, segments: 24, axis: .y, caps: true)
-            g.addCylinder(center: Vec3(0, 1.45, 0), radiusBottom: 0.42, radiusTop: 0.32, height: 1.2, segments: 14, axis: .y, caps: true)
-            g.addCylinder(center: Vec3(0, 2.15, 0), radiusBottom: 0.9, radiusTop: 1.1, height: 0.3, segments: 18, axis: .y, caps: true)
-            g.addCylinder(center: Vec3(0, 2.7, 0), radiusBottom: 0.22, radiusTop: 0.14, height: 0.9, segments: 10, axis: .y, caps: true)
+            // Lathed three-tier fountain: stepped plinth, wide basin, baluster stem and upper bowl.
+            g.addLathe(center: Vec3(0, 0, 0), profile: [
+                LathePoint(2.70, 0.0), LathePoint(2.70, 0.10), LathePoint(2.55, 0.16), LathePoint(2.55, 0.30),
+                LathePoint(2.42, 0.38), LathePoint(2.34, 0.55), LathePoint(2.30, 0.98), LathePoint(2.42, 1.04),
+                LathePoint(2.42, 1.12), LathePoint(2.30, 1.18), LathePoint(2.24, 1.06), LathePoint(2.10, 1.02),
+                LathePoint(0.50, 1.02), LathePoint(0.42, 1.12), LathePoint(0.38, 1.35), LathePoint(0.34, 1.85),
+                LathePoint(0.46, 1.92), LathePoint(0.92, 2.02), LathePoint(1.05, 2.12), LathePoint(1.10, 2.26),
+                LathePoint(1.16, 2.32), LathePoint(1.16, 2.40), LathePoint(1.05, 2.46), LathePoint(0.42, 2.38),
+                LathePoint(0.24, 2.55), LathePoint(0.18, 3.05), LathePoint(0.16, 3.30), LathePoint(0.08, 3.48),
+                LathePoint(0.0, 3.52),
+            ], segments: 96, profileSubdivisions: 5)
         }
         local.add(.fountainWater) { g in
-            g.addCylinder(center: Vec3(0, 1.02, 0), radiusBottom: 2.1, radiusTop: 2.1, height: 0.04, segments: 24, axis: .y, caps: true)
-            g.addCylinder(center: Vec3(0, 2.33, 0), radiusBottom: 0.95, radiusTop: 0.95, height: 0.04, segments: 18, axis: .y, caps: true)
-            g.addCylinder(center: Vec3(0, 3.35, 0), radiusBottom: 0.10, radiusTop: 0.03, height: 0.7, segments: 8, axis: .y, caps: true)
+            g.addCylinder(center: Vec3(0, 1.055, 0), radiusBottom: 2.10, radiusTop: 2.10, height: 0.05, segments: 128, axis: .y, caps: true)
+            g.addCylinder(center: Vec3(0, 2.40, 0), radiusBottom: 1.04, radiusTop: 1.04, height: 0.045, segments: 96, axis: .y, caps: true)
+            g.addCapsule(center: Vec3(0, 3.32, 0), radius: 0.075, height: 0.85, segments: 40, capRings: 16, axis: .y)
         }
     }
 }

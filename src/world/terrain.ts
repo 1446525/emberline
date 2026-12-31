@@ -1,6 +1,6 @@
 // Analytic terrain height, water, bridges, tunnels and region helpers.
 // The same functions drive terrain meshes, physics and population.
-import { AIRSTRIP, BRIDGE, CITY, FARMS, HARBOR, LAKE, PIERS, REFINERY, TUNNEL, WORLD } from '../config';
+import { AIRSTRIP, BRIDGE, CITY, FARMS, HARBOR, LAKE, PIERS, PINEHAVEN, REFINERY, RUSTWATER, TUNNEL, WORLD } from '../config';
 import { fbm, lerp, smoothstep } from '../core/rng';
 import { bayBridgeProjection, inHarborWater } from './layout';
 
@@ -23,12 +23,14 @@ function desertBase(x: number, z: number): number {
   let h = 0.35 + 1.3 * fbm(x * 0.0017 + 2.3, z * 0.0017 + 9.1, 4, 31);
   h += 0.55 * fbm(x * 0.006 + 1.1, z * 0.006 + 4.2, 3, 77);
   // Rolling hills near the eastern and southern rim.
-  const east = smoothstep(3480, 3960, x);
-  const south = smoothstep(3480, 3980, z);
+  const east = smoothstep(WORLD.half - 520, WORLD.half - 40, x);
+  const south = smoothstep(WORLD.half - 520, WORLD.half - 20, z);
   h += east * east * (16 + 22 * fbm(x * 0.0015, z * 0.0015, 3, 121));
   h += south * south * (12 + 16 * fbm(x * 0.0016 + 5, z * 0.0016 + 2, 3, 131));
   // Rustwater town, airstrip and refinery sit on near-flat ground.
-  h = blendRect(h, RUSTWATER_ZONE_Y, x, z, 1520, 2280, 1040, 1800, 130);
+  const rwX0 = RUSTWATER.xs[0] - 80, rwX1 = RUSTWATER.xs[RUSTWATER.xs.length - 1] + 80;
+  const rwZ0 = RUSTWATER.zs[0] - 80, rwZ1 = RUSTWATER.zs[RUSTWATER.zs.length - 1] + 80;
+  h = blendRect(h, RUSTWATER_ZONE_Y, x, z, rwX0, rwX1, rwZ0, rwZ1, 130);
   h = blendRect(h, AIRSTRIP.y, x, z, AIRSTRIP.minX - 30, AIRSTRIP.maxX + 30, AIRSTRIP.minZ - 30, AIRSTRIP.maxZ + 30, 90);
   h = blendRect(h, REFINERY.y, x, z, REFINERY.minX - 30, REFINERY.maxX + 30, REFINERY.minZ - 30, REFINERY.maxZ + 30, 90);
   // A ridge pierced by the Frontier Tunnel.
@@ -48,13 +50,15 @@ function countrysideBase(x: number, z: number): number {
   let h = 5.5 + 9.5 * fbm(x * 0.00085 + 3.1, z * 0.00085 + 7.7, 4, 211);
   h += 3.8 * fbm(x * 0.0032 + 1.7, z * 0.0032 + 2.2, 3, 223);
   // Northern mountains and the north-west ridges.
-  const north = smoothstep(-2580, -3920, z);
+  const north = smoothstep(-WORLD.half + 1420, -WORLD.half + 80, z);
   const mNoise = 0.45 + 0.55 * fbm(x * 0.0011 + 4.0, z * 0.0011 + 1.3, 4, 241);
   h += north * north * (58 + 96 * mNoise);
-  const westRidge = smoothstep(-3250, -3980, x) * smoothstep(-1750, -3300, z);
+  const westRidge = smoothstep(-WORLD.half + 750, -WORLD.half + 20, x) * smoothstep(-WORLD.half + 2250, -WORLD.half + 700, z);
   h += westRidge * (32 + 46 * fbm(x * 0.0016, z * 0.0016, 3, 251));
   // Pinehaven town plateau.
-  h = blendRect(h, PINEHAVEN_ZONE_Y, x, z, 600, 1200, -1650, -1150, 130);
+  const px0 = PINEHAVEN.xs[0] - 50, px1 = PINEHAVEN.xs[PINEHAVEN.xs.length - 1] + 50;
+  const pz0 = PINEHAVEN.zs[0] - 50, pz1 = PINEHAVEN.zs[PINEHAVEN.zs.length - 1] + 50;
+  h = blendRect(h, PINEHAVEN_ZONE_Y, x, z, px0, px1, pz0, pz1, 130);
   // Farms sit on gentle flats.
   for (const f of FARMS) {
     h = blendRect(h, f.height, x, z, f.x - f.w / 2 - 24, f.x + f.w / 2 + 24, f.z - f.d / 2 - 24, f.z + f.d / 2 + 24, 95);
@@ -84,7 +88,7 @@ export function regionAt(x: number, z: number): 'city' | 'countryside' | 'desert
 }
 
 export function terrainHeight(x: number, z: number): number {
-  // Outside the 8 km x 8 km region, the ocean floor drops away.
+  // Outside the 14 km x 14 km region, the ocean floor drops away.
   if (x < -WORLD.half - 30 || x > WORLD.half + 30 || z < -WORLD.half - 30 || z > WORLD.half + 30) {
     return -5;
   }

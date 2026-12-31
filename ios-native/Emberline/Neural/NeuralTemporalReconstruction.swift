@@ -18,6 +18,7 @@ final class NeuralTemporalReconstruction {
     private var historyValid = false
     private var jitterIndex = 0
     private(set) var isMetalFXAvailable = false
+    private(set) var metalFXModelName = "MTLFXTemporalDenoisedScaler"
     private(set) var statusText = "off"
 
     // Halton(2,3) sequence for sub-pixel jitter, in pixels, centered on 0.
@@ -39,15 +40,36 @@ final class NeuralTemporalReconstruction {
     init(device: MTLDevice) {
         self.device = device
         #if os(iOS) && !targetEnvironment(simulator)
-        if #available(iOS 16.0, *) {
-            let d = MTLFXTemporalScalerDescriptor()
+        var supported = false
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let d = MTLFXTemporalDenoisedScalerDescriptor()
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
-            d.colorTextureFormat = .bgra8Unorm
+            d.colorTextureFormat = .bgra8Unorm_srgb
             d.depthTextureFormat = .depth32Float
             d.motionTextureFormat = .rgba16Float
-            d.outputTextureFormat = .bgra8Unorm
-            isMetalFXAvailable = MTLFXTemporalScalerDescriptor.supportsDevice(device)
+            d.outputTextureFormat = .bgra8Unorm_srgb
+            d.diffuseAlbedoTextureFormat = .bgra8Unorm_srgb
+            d.specularAlbedoTextureFormat = .bgra8Unorm_srgb
+            d.normalTextureFormat = .rgba16Float
+            d.roughnessTextureFormat = .r8Unorm
+            supported = MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device)
+            if supported { metalFXModelName = "MTLFXTemporalDenoisedScaler" }
         }
+        #endif
+        if !supported {
+            if #available(iOS 16.0, *) {
+                let d = MTLFXTemporalScalerDescriptor()
+                d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
+                d.colorTextureFormat = .bgra8Unorm
+                d.depthTextureFormat = .depth32Float
+                d.motionTextureFormat = .rgba16Float
+                d.outputTextureFormat = .bgra8Unorm
+                supported = MTLFXTemporalScalerDescriptor.supportsDevice(device)
+                if supported { metalFXModelName = "MTLFXTemporalScaler" }
+            }
+        }
+        isMetalFXAvailable = supported
         #endif
     }
 
@@ -66,7 +88,7 @@ final class NeuralTemporalReconstruction {
     /// capability checks and the jitter sequence.)
     @discardableResult
     func encode(commandBuffer: MTLCommandBuffer, input: MTLTexture, depth: MTLTexture, motion: MTLTexture, output: MTLTexture, dt: Float, cameraPos: SIMD3<Float>, enableTemporal: Bool) -> Bool {
-        statusText = isMetalFXAvailable ? "MetalFX temporal available (renderer stage)" : "bilinear fallback (MetalFX temporal unavailable)"
+        statusText = isMetalFXAvailable ? "\(metalFXModelName) available (renderer stage)" : "bilinear fallback (MetalFX unavailable)"
         return false
     }
 

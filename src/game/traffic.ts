@@ -56,9 +56,11 @@ export class TrafficManager {
   private isBridgeEdge(e: RoadEdge): boolean { return e.bridge; }
 
   private randomLanePose(px: number, pz: number, minD: number, maxD: number): { edge: RoadEdge; dir: 1 | -1; x: number; z: number; heading: number; y: number; idx: number } | null {
-    const edges = ROADS.trafficEdges;
+    // Narrow the candidate edges to the neighbourhood first; the city grid now has thousands of edges.
+    const near = ROADS.edgesNear(px, pz, Math.max(1, minD - 90), maxD + 90, (e) => !e.tunnel);
+    if (near.length === 0) return null;
     for (let attempt = 0; attempt < 18; attempt++) {
-      const e = edges[Math.floor(Math.random() * edges.length)];
+      const e = near[Math.floor(Math.random() * near.length)];
       if (e.tunnel) continue;
       const m = e.points[Math.floor(e.points.length / 2)];
       const d = Math.hypot(m.x - px, m.z - pz);

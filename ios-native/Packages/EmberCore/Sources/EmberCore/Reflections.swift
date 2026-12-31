@@ -96,6 +96,7 @@ public enum ReflectionTrace {
         var t = stepStart
         var tPrev: Float = 0
         var prevDelta: Float = -1
+        var hasPrev = false
         for _ in 0..<maxSteps {
             if t > maxDistance { break }
             let pos = origin + dir * t
@@ -110,7 +111,7 @@ public enum ReflectionTrace {
                 let thickness = thicknessBase + thicknessScale * rayZ
                 // A hit is a crossing: the ray was in front of the scene at the previous
                 // step and is behind it now (within the thickness), on a front face.
-                if delta > 0 && delta <= thickness && prevDelta <= 0 && dot(s.normal, dir) < 0 {
+                if hasPrev && delta > 0 && delta <= thickness && prevDelta <= 0 && dot(s.normal, dir) < 0 {
                     // Bisect between the previous step and this one for a clean hit point.
                     var a = tPrev
                     var b = t
@@ -129,6 +130,7 @@ public enum ReflectionTrace {
             }
             prevDelta = delta
             tPrev = t
+            hasPrev = true
             t += max(0.06, stepBase + t * stepGrowth)
         }
         return nil

@@ -2,7 +2,7 @@
 // the Sable Bridge, Frontier Tunnel, piers, airstrip, refinery and vegetation.
 import * as THREE from 'three';
 import {
-  AIRSTRIP, BRIDGE, FARMS, HARBOR, LAKE, PIERS, PINEHAVEN, REFINERY, RUSTWATER, TUNNEL, WORLD,
+  AIRSTRIP, BRIDGE, CITY, FARMS, HARBOR, LAKE, PIERS, PINEHAVEN, REFINERY, RUSTWATER, TUNNEL, WORLD,
   type TownDef,
 } from '../config';
 import { fbm, hash2, lerp, clamp, smoothstep } from '../core/rng';
@@ -633,7 +633,7 @@ function buildTownBlock(ctx: ChunkBuildContext, blk: TownBlock, lod: Lod): void 
   b.add(baseKey, planeTop(W + 1, D + 1, cx, g, cz, 5, 5), m);
 
   if (blk.kind === 'chapel') {
-    const bx = 696, bz = -1568, bw = 13, bd = 17, bh = 5.2;
+    const bx = 696, bz = -2668, bw = 13, bd = 17, bh = 5.2;
     addTownBuilding(ctx, lod, bx, bz, bw, bd, bh, 'house_cream', g, 1, {
       roof: 'gable', roofMat: 'roof_tile', rise: 4.6, details: false,
     });
@@ -651,8 +651,8 @@ function buildTownBlock(ctx: ChunkBuildContext, blk: TownBlock, lod: Lod): void 
       b.add('dark_metal', boxC(1.6, 2.5, 0.16, bx, g + 1.25, bz + bd / 2 + 0.1), m);
       // Gravestones east of the chapel
       for (let k = 0; k < 9; k++) {
-        const gx = 707 + (k % 3) * 2.4, gz = -1570 + Math.floor(k / 3) * 3.0;
-        if (Math.hypot(gx - 705, gz + 1548) < 2.6) continue;
+        const gx = 707 + (k % 3) * 2.4, gz = -2670 + Math.floor(k / 3) * 3.0;
+        if (Math.hypot(gx - 705, gz + 2648) < 2.6) continue;
         b.add('concrete', boxBase(0.62, 0.92, 0.16, gx, g, gz, (hash2(k, 3, 41) - 0.5) * 0.3), m);
       }
       // Wooden fence around the yard
@@ -667,14 +667,14 @@ function buildTownBlock(ctx: ChunkBuildContext, blk: TownBlock, lod: Lod): void 
       });
       ctx.signsUsed++;
     }
-    addTownTree(ctx, lod, 724, -1570, g, 0.95, 411, 'pine');
-    addTownTree(ctx, lod, 684, -1548, g, 0.8, 412, 'pine');
+    addTownTree(ctx, lod, 724, -2670, g, 0.95, 411, 'pine');
+    addTownTree(ctx, lod, 684, -2648, g, 0.8, 412, 'pine');
     return;
   }
 
   if (blk.kind === 'diner') {
     // Rustwater Diner (footprint from special site)
-    const dx0 = 1848, dx1 = 1912, dz0 = 1256, dz1 = 1310;
+    const dx0 = 3248, dx1 = 3312, dz0 = 1256, dz1 = 1310;
     const dw = dx1 - dx0, dd = dz1 - dz0;
     const bx = (dx0 + dx1) / 2, bz = (dz0 + dz1) / 2, bh = 5.4;
     const info = FACADE_INFO['stucco'];
@@ -700,33 +700,33 @@ function buildTownBlock(ctx: ChunkBuildContext, blk: TownBlock, lod: Lod): void 
         ctx.signsUsed++;
       }
       // Door with neon frame
-      b.add('dark_metal', boxC(2.0, 2.7, 0.2, 1884, g + 1.35, 1310.1), m);
-      b.add('glass_dark', boxC(1.2, 1.2, 0.06, 1884, g + 1.7, 1310.24), m);
+      b.add('dark_metal', boxC(2.0, 2.7, 0.2, 3284, g + 1.35, 1310.1), m);
+      b.add('glass_dark', boxC(1.2, 1.2, 0.06, 3284, g + 1.7, 1310.24), m);
       if (ctx.high) {
-        const g1 = boxC(0.09, 2.95, 0.1, 1882.95, g + 1.5, 1310.2);
-        const g2 = boxC(0.09, 2.95, 0.1, 1885.05, g + 1.5, 1310.2);
-        const g3 = boxC(2.2, 0.09, 0.1, 1884, g + 3.0, 1310.2);
+        const g1 = boxC(0.09, 2.95, 0.1, 3282.95, g + 1.5, 1310.2);
+        const g2 = boxC(0.09, 2.95, 0.1, 3285.05, g + 1.5, 1310.2);
+        const g3 = boxC(2.2, 0.09, 0.1, 3284, g + 3.0, 1310.2);
         ctx.high.addMat(neonMat('#ff8a3c'), g1);
         ctx.high.addMat(neonMat('#ff8a3c'), g2);
         ctx.high.addMat(neonMat('#ff8a3c'), g3);
       }
       // Picnic tables and planters west of the diner
       for (let k = 0; k < 2; k++) {
-        const txp = 1838 + k * 5, tzp = 1330;
+        const txp = 3238 + k * 5, tzp = 1330;
         b.add('wood', boxBase(2.0, 0.1, 0.95, txp, g + 0.72, tzp), m);
         b.add('dark_metal', boxBase(0.12, 0.72, 0.85, txp, g, tzp), m);
         b.add('wood', boxBase(2.0, 0.08, 0.36, txp, g + 0.42, tzp - 0.72), m);
         b.add('wood', boxBase(2.0, 0.08, 0.36, txp, g + 0.42, tzp + 0.72), m);
       }
     }
-    addTownTree(ctx, lod, 1940, 1270, g, 0.95, 427, 'palm');
-    addTownTree(ctx, lod, 1836, 1296, g, 0.85, 428, 'palm');
-    addTownTree(ctx, lod, 1942, 1340, g, 0.8, 429, 'shrub');
+    addTownTree(ctx, lod, 3340, 1270, g, 0.95, 427, 'palm');
+    addTownTree(ctx, lod, 3236, 1296, g, 0.85, 428, 'palm');
+    addTownTree(ctx, lod, 3342, 1340, g, 0.8, 429, 'shrub');
     return;
   }
 
   if (blk.kind === 'watertower') {
-    const tx = 2010, tz = 1630;
+    const tx = 3410, tz = 1630;
     const legBase = g;
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
       const lx = tx + sx * 2.9, lz = tz + sz * 2.9;
@@ -747,7 +747,7 @@ function buildTownBlock(ctx: ChunkBuildContext, blk: TownBlock, lod: Lod): void 
     b.add('white_trim', cylBase(4.95, 4.95, 0.55, 16, tx, legBase + 14.2, tz), m);
     b.add('roof_metal', new THREE.ConeGeometry(5.1, 2.2, 16).toNonIndexed().translate(tx, legBase + 18.7, tz), m);
     b.add('galvanized', cylBase(0.12, 0.16, 3.0, 6, tx, legBase + 19.6, tz), m);
-    addTownBuilding(ctx, lod, 2058, 1672, 6, 5, 3.2, 'metal', g, 1, { roof: 'flat', details: false });
+    addTownBuilding(ctx, lod, 3458, 1672, 6, 5, 3.2, 'metal', g, 1, { roof: 'flat', details: false });
     if (lod === 'high' && ctx.high) {
       ctx.high.addExtra({
         geom: quadVert(4.8, 2.2, tx, legBase + 14.4, tz + 4.98, 0),
@@ -755,9 +755,9 @@ function buildTownBlock(ctx: ChunkBuildContext, blk: TownBlock, lod: Lod): void 
       });
       ctx.signsUsed++;
     }
-    addTownTree(ctx, lod, 1978, 1616, g, 0.9, 431, 'palm');
-    addTownTree(ctx, lod, 2048, 1622, g, 0.8, 432, 'shrub');
-    addTownTree(ctx, lod, 1980, 1690, g, 0.85, 433, 'shrub');
+    addTownTree(ctx, lod, 3378, 1616, g, 0.9, 431, 'palm');
+    addTownTree(ctx, lod, 3448, 1622, g, 0.8, 432, 'shrub');
+    addTownTree(ctx, lod, 3380, 1690, g, 0.85, 433, 'shrub');
     return;
   }
 
@@ -1061,23 +1061,28 @@ function buildFarmsForChunk(ctx: ChunkBuildContext, lod: Lod): void {
 // Airstrip and Refinery landmarks
 // ---------------------------------------------------------------------------
 
+const AIRSTRIP_CHUNK = worldToChunk(AIRSTRIP.runwayX, (AIRSTRIP.minZ + AIRSTRIP.maxZ) / 2);
+const REFINERY_CHUNK = worldToChunk((REFINERY.minX + REFINERY.maxX) / 2, (REFINERY.minZ + REFINERY.maxZ) / 2);
+const TUNNEL_CHUNK = worldToChunk(TUNNEL.x, (TUNNEL.minZ + TUNNEL.maxZ) / 2);
+
 function buildAirstrip(ctx: ChunkBuildContext, lod: Lod): void {
-  if (ctx.cx !== 14 || ctx.cz !== 9) return;
+  if (ctx.cx !== AIRSTRIP_CHUNK.cx || ctx.cz !== AIRSTRIP_CHUNK.cz) return;
   const b = ctx.bucket(lod);
   const m = ctx.mats;
   const y = AIRSTRIP.y + 0.14;
   const rx = AIRSTRIP.runwayX;
+  const runZ = (AIRSTRIP.minZ + AIRSTRIP.maxZ) / 2;
   // Runway (asphalt) and markings
-  b.add('asphalt', planeTop(34, 580, rx, y, 800, 8, 8), m);
-  b.add('parking_concrete', planeTop(10, 460, rx - 34, y, 800, 6, 6), m);
-  b.add('asphalt', planeTop(26, 520, 3360, y - 0.01, 800, 8, 8), m);
-  b.add('parking_concrete', planeTop(170, 150, 3250, y - 0.005, 720, 6, 6), m);
-  b.add('dirt_road', planeTop(50, 22, 3222, y - 0.02, 800, 6, 6), m);
+  b.add('asphalt', planeTop(34, 580, rx, y, runZ, 8, 8), m);
+  b.add('parking_concrete', planeTop(10, 460, rx - 34, y, runZ, 6, 6), m);
+  b.add('asphalt', planeTop(26, 520, rx - 20, y - 0.01, runZ, 8, 8), m);
+  b.add('parking_concrete', planeTop(170, 150, rx - 130, y - 0.005, 720, 6, 6), m);
+  b.add('dirt_road', planeTop(50, 22, rx - 158, y - 0.02, runZ, 6, 6), m);
   if (lod === 'high') {
     // Centre line dashes
     for (let z = 560; z < 1050; z += 30) {
       b.add('marking_white', flatMark(rx, z, rx, z + 14, 0.55, y + 0.02), m);
-      b.add('marking_white', flatMark(3360, z, 3360, z + 14, 0.5, y + 0.015), m);
+      b.add('marking_white', flatMark(rx - 20, z, rx - 20, z + 14, 0.5, y + 0.015), m);
     }
     // Threshold bars
     for (const z of [516, 523, 1070, 1077]) {
@@ -1091,9 +1096,9 @@ function buildAirstrip(ctx: ChunkBuildContext, lod: Lod): void {
       b.add('marking_yellow', flatMark(rx - 34, z, rx - 34, z + 11, 0.22, y + 0.02), m);
     }
   }
-  // Hangar at (3205, 640), 44 x 26, metal with curved look roof
+  // Hangar, metal with curved look roof
   {
-    const hx = 3205, hz = 640, hw = 44, hd = 26, hh = 8.5;
+    const hx = rx - 175, hz = 640, hw = 44, hd = 26, hh = 8.5;
     const info = FACADE_INFO.metal;
     const { sides, top } = facadeFaces(hw, hh, hd, hx, y, hz, info.tileW, info.tileH, 6);
     b.add('facade_metal', sides, m);
@@ -1111,9 +1116,9 @@ function buildAirstrip(ctx: ChunkBuildContext, lod: Lod): void {
       ctx.signsUsed++;
     }
   }
-  // Control tower at (3290, 905)
+  // Control tower
   {
-    const tx = 3290, tz = 905;
+    const tx = rx - 90, tz = 905;
     b.add('concrete', boxBase(6.4, 14, 6.4, tx, y, tz), m);
     b.add('glass_dark', boxBase(9.5, 4.0, 9.5, tx, y + 14, tz), m);
     b.add('white_trim', boxBase(10.2, 0.5, 10.2, tx, y + 18, tz), m);
@@ -1123,14 +1128,14 @@ function buildAirstrip(ctx: ChunkBuildContext, lod: Lod): void {
     ctx.addCollider(tx - 3.3, tz - 3.3, tx + 3.3, tz + 3.3, y, y + 20, 'tower');
   }
   // Fuel tanks
-  for (const [tx, tz] of [[3326, 646], [3326, 660]] as Array<[number, number]>) {
+  for (const [tx, tz] of [[rx - 54, 646], [rx - 54, 660]] as Array<[number, number]>) {
     b.add('galvanized', cylBase(2.6, 2.6, 6.2, 12, tx, y, tz), m);
     b.add('white_trim', cylBase(2.65, 2.65, 0.3, 12, tx, y + 6.2, tz), m);
     ctx.addCollider(tx - 2.7, tz - 2.7, tx + 2.7, tz + 2.7, y, y + 7, 'tank');
   }
-  // Small static propeller plane parked on the apron at (3262, 724)
+  // Small static propeller plane parked on the apron
   {
-    const px = 3262, pz = 724, py = y;
+    const px = rx - 118, pz = 724, py = y;
     const fus = new THREE.CylinderGeometry(0.75, 0.45, 8.6, 10).toNonIndexed();
     fus.rotateX(Math.PI / 2);
     fus.scale(1, 1, 1.0);
@@ -1150,34 +1155,34 @@ function buildAirstrip(ctx: ChunkBuildContext, lod: Lod): void {
     ctx.addCollider(px - 5.6, pz - 4.8, px + 5.6, pz + 5.6, py, py + 3.8, 'plane');
   }
   // Windsock
-  b.add('galvanized', cylBase(0.08, 0.12, 7, 6, 3352, y, 862), m);
+  b.add('galvanized', cylBase(0.08, 0.12, 7, 6, rx - 28, y, 862), m);
   const sock = new THREE.ConeGeometry(0.42, 2.2, 8, 1, true).toNonIndexed();
   sock.rotateZ(Math.PI / 2);
-  sock.translate(3353.3, y + 6.7, 862);
+  sock.translate(rx - 26.7, y + 6.7, 862);
   b.add('awning_orange', sock, m);
   // Fence posts around the strip
   for (let k = 0; k < 12; k++) {
-    b.add('galvanized', boxBase(0.09, 1.7, 0.09, 3185, y, 540 + k * 34), m);
-    b.add('galvanized', boxBase(0.09, 1.7, 0.09, 3556, y, 540 + k * 34), m);
+    b.add('galvanized', boxBase(0.09, 1.7, 0.09, AIRSTRIP.minX + 5, y, 540 + k * 34), m);
+    b.add('galvanized', boxBase(0.09, 1.7, 0.09, AIRSTRIP.maxX - 4, y, 540 + k * 34), m);
   }
   if (lod === 'high') {
     // Small terminal/trailer west of the hangar
-    addTownBuilding(ctx, lod, 3190, 880, 9, 6, 3.1, 'trailer', y, 1, { roof: 'flat', details: false });
+    addTownBuilding(ctx, lod, AIRSTRIP.minX + 10, 880, 9, 6, 3.1, 'trailer', y, 1, { roof: 'flat', details: false });
   }
 }
 
 function buildRefinery(ctx: ChunkBuildContext, lod: Lod): void {
-  if (ctx.cx !== 14 || ctx.cz !== 13) return;
+  if (ctx.cx !== REFINERY_CHUNK.cx || ctx.cz !== REFINERY_CHUNK.cz) return;
   const b = ctx.bucket(lod);
   const m = ctx.mats;
   const y = REFINERY.y + 0.08;
-  b.add('parking_concrete', planeTop(356, 366, 3305, y, 2540, 10, 10), m);
-  b.add('lot_asphalt', planeTop(250, 220, 3300, y + 0.005, 2560, 10, 10), m);
+  b.add('parking_concrete', planeTop(356, 366, 4705, y, 2540, 10, 10), m);
+  b.add('lot_asphalt', planeTop(250, 220, 4700, y + 0.005, 2560, 10, 10), m);
   // Perimeter wall with a west gate gap at z 2488..2512
   const wallH = 2.5, wallT = 0.7;
   const segs: Array<[number, number, number, number]> = [
-    [3140, 2366, 3470, 2366], [3140, 2714, 3470, 2714], [3470, 2366, 3470, 2714],
-    [3140, 2366, 3140, 2488], [3140, 2512, 3140, 2714],
+    [4540, 2366, 4870, 2366], [4540, 2714, 4870, 2714], [4870, 2366, 4870, 2714],
+    [4540, 2366, 4540, 2488], [4540, 2512, 4540, 2714],
   ];
   for (const [x1, z1, x2, z2] of segs) {
     const horizontal = Math.abs(x2 - x1) > Math.abs(z2 - z1);
@@ -1192,20 +1197,20 @@ function buildRefinery(ctx: ChunkBuildContext, lod: Lod): void {
   }
   // Gate pylons and sign
   for (const gz of [2486, 2514]) {
-    b.add('concrete', boxBase(2.6, 7.5, 2.6, 3140, y, gz), m);
-    ctx.addCollider(3138.7, gz - 1.3, 3141.3, gz + 1.3, y, y + 7.5, 'wall');
+    b.add('concrete', boxBase(2.6, 7.5, 2.6, 4540, y, gz), m);
+    ctx.addCollider(4538.7, gz - 1.3, 4541.3, gz + 1.3, y, y + 7.5, 'wall');
   }
   if (lod === 'high' && ctx.high) {
-    b.add('concrete', boxBase(2.8, 1.5, 32, 3140, y + 7.4, 2500), m);
+    b.add('concrete', boxBase(2.8, 1.5, 32, 4540, y + 7.4, 2500), m);
     ctx.high.addExtra({
-      geom: quadVert(24, 3.2, 3138.5, y + 10.2, 2500, -Math.PI / 2),
+      geom: quadVert(24, 3.2, 4538.5, y + 10.2, 2500, -Math.PI / 2),
       mat: signMat('CALIGO REFINING CO.', { fg: '#fff1da', accent: '#ff9b3d', sub: 'RUSTWATER WORKS • EST. 1948' }), castShadow: false, receiveShadow: false,
     });
     ctx.signsUsed++;
   }
   // Main processing hall
   {
-    const hx = 3300, hz = 2590, hw = 46, hd = 64, hh = 13;
+    const hx = 4700, hz = 2590, hw = 46, hd = 64, hh = 13;
     const info = FACADE_INFO.metal;
     const { sides, top } = facadeFaces(hw, hh, hd, hx, y, hz, info.tileW, info.tileH, 6);
     b.add('facade_metal', sides, m);
@@ -1220,7 +1225,7 @@ function buildRefinery(ctx: ChunkBuildContext, lod: Lod): void {
     }
   }
   // Cracking towers
-  const towers: Array<[number, number, number, number]> = [[3402, 2572, 4.2, 46], [3424, 2608, 3.6, 54], [3392, 2636, 3.8, 40]];
+  const towers: Array<[number, number, number, number]> = [[4802, 2572, 4.2, 46], [4824, 2608, 3.6, 54], [4792, 2636, 3.8, 40]];
   for (const [tx, tz, r, hh] of towers) {
     b.add('galvanized', cylBase(r, r * 1.08, hh, 14, tx, y, tz), m);
     b.add('rust_metal', cylBase(r * 1.04, r * 1.04, 2.2, 14, tx, y + hh * 0.42, tz), m);
@@ -1235,7 +1240,7 @@ function buildRefinery(ctx: ChunkBuildContext, lod: Lod): void {
     }
   }
   // Piping between towers and hall (high only for detail, low keeps main pipes)
-  for (const [px, pz, len, alongZ] of [[3360, 2572, 42, false], [3392, 2572, 74, true], [3424, 2608, 60, true]] as Array<[number, number, number, boolean]>) {
+  for (const [px, pz, len, alongZ] of [[4760, 2572, 42, false], [4792, 2572, 74, true], [4824, 2608, 60, true]] as Array<[number, number, number, boolean]>) {
     if (alongZ) {
       b.add('rust_metal', boxC(0.7, 0.7, len, px, y + 5.5, pz - len / 2), m);
       b.add('galvanized', boxC(0.45, 0.45, len, px + 1.2, y + 4.2, pz - len / 2), m);
@@ -1251,9 +1256,9 @@ function buildRefinery(ctx: ChunkBuildContext, lod: Lod): void {
       }
     }
   }
-  // Sphere tank at (3360, 2684)
+  // Sphere tank
   {
-    const sx = 3360, sz = 2684, r = 8;
+    const sx = 4760, sz = 2684, r = 8;
     b.add('galvanized', icoC(r, 2, sx, y + 11.5, sz, 1, 1, 1, 0.4), m);
     b.add('white_trim', cylBase(r + 0.15, r + 0.15, 0.6, 20, sx, y + 11.2, sz), m);
     for (const a of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) {
@@ -1262,34 +1267,34 @@ function buildRefinery(ctx: ChunkBuildContext, lod: Lod): void {
     }
     ctx.addCollider(sx - r, sz - r, sx + r, sz + r, y, y + 20, 'tank');
   }
-  // Storage tanks at (3250, 2640) and (3266, 2652)
-  for (const [tx, tz, r, hh] of [[3246, 2636, 6.2, 9.5], [3264, 2650, 5.2, 8.6]] as Array<[number, number, number, number]>) {
+  // Storage tanks
+  for (const [tx, tz, r, hh] of [[4646, 2636, 6.2, 9.5], [4664, 2650, 5.2, 8.6]] as Array<[number, number, number, number]>) {
     b.add('galvanized', cylBase(r, r, hh, 16, tx, y, tz), m);
     b.add('white_trim', cylBase(r + 0.06, r + 0.06, 0.35, 16, tx, y + hh, tz), m);
     b.add('rust_metal', cylBase(r + 0.05, r + 0.05, 0.6, 16, tx, y + hh * 0.55, tz), m);
     ctx.addCollider(tx - r, tz - r, tx + r, tz + r, y, y + hh + 1, 'tank');
   }
-  // Flare stack at (3440, 2676)
+  // Flare stack
   {
-    const fx = 3440, fz = 2676, fh = 62;
+    const fx = 4840, fz = 2676, fh = 62;
     b.add('dark_metal', cylBase(0.85, 1.6, fh, 8, fx, y, fz), m);
     b.add('red_beacon', boxBase(0.7, 0.7, 0.7, fx, y + fh * 0.55, fz), m);
     const flame = new THREE.ConeGeometry(1.5, 5.5, 8).toNonIndexed().translate(fx, y + fh + 2.6, fz);
     (lod === 'high' && ctx.high ? ctx.high : b).addMat(neonMat('#ff8a2a'), flame);
     ctx.addCollider(fx - 1.8, fz - 1.8, fx + 1.8, fz + 1.8, y, y + fh, 'stack');
   }
-  // Office / warehouse near the north-west (clear of the drop point at 3185, 2500)
-  addTownBuilding(ctx, lod, 3230, 2418, 20, 11, 5.4, 'brick_red', y, 1, { roof: 'flat', details: false });
-  addTownBuilding(ctx, lod, 3196, 2402, 9, 6, 3.2, 'trailer', y, 1, { roof: 'flat', details: false });
-  // Loading shed east of drop zone at (3270, 2480)
-  addTownBuilding(ctx, lod, 3274, 2456, 15, 10, 4.8, 'metal', y, 1, { roof: 'gable', roofMat: 'roof_metal', rise: 2.0, details: false });
+  // Office / warehouse near the north-west (clear of the drop point at POI.refineryDrop)
+  addTownBuilding(ctx, lod, 4630, 2418, 20, 11, 5.4, 'brick_red', y, 1, { roof: 'flat', details: false });
+  addTownBuilding(ctx, lod, 4596, 2402, 9, 6, 3.2, 'trailer', y, 1, { roof: 'flat', details: false });
+  // Loading shed east of drop zone
+  addTownBuilding(ctx, lod, 4674, 2456, 15, 10, 4.8, 'metal', y, 1, { roof: 'gable', roofMat: 'roof_metal', rise: 2.0, details: false });
   // Barrels near the drop zone (kept clear of the road)
-  for (const [bx, bz] of [[3188, 2508], [3178, 2492], [3194, 2520], [3300, 2706], [3340, 2700]] as Array<[number, number]>) {
+  for (const [bx, bz] of [[4588, 2508], [4578, 2492], [4594, 2520], [4700, 2706], [4740, 2700]] as Array<[number, number]>) {
     b.add('rust_metal', cylBase(0.46, 0.46, 1.12, 9, bx, terrainHeight(bx, bz) + 0.1, bz), m);
     b.add('dark_metal', cylBase(0.47, 0.47, 0.08, 9, bx, terrainHeight(bx, bz) + 1.22, bz), m);
   }
   // Light poles inside the yard
-  for (const [lx, lz] of [[3200, 2560], [3200, 2640], [3340, 2520], [3400, 2700]] as Array<[number, number]>) {
+  for (const [lx, lz] of [[4600, 2560], [4600, 2640], [4740, 2520], [4800, 2700]] as Array<[number, number]>) {
     b.add('lamp_pole', cylBase(0.12, 0.2, 9.5, 6, lx, y, lz), m);
     b.add('lamp_on', boxBase(1.6, 0.24, 0.6, lx + 0.8, y + 9.5, lz), m);
     ctx.addLamp(lx + 1.2, y + 9.4, lz, 0xffe0b0);
@@ -1316,8 +1321,8 @@ function nearKeepClear(x: number, z: number, extra = 0): boolean {
 }
 
 const TOWN_RECTS = [
-  { minX: 630, maxX: 1170, minZ: -1620, maxZ: -1180 },
-  { minX: 1580, maxX: 2220, minZ: 1100, maxZ: 1740 },
+  { minX: PINEHAVEN.xs[0] - 20, maxX: PINEHAVEN.xs[PINEHAVEN.xs.length - 1] + 20, minZ: PINEHAVEN.zs[0] - 20, maxZ: PINEHAVEN.zs[PINEHAVEN.zs.length - 1] + 20 },
+  { minX: RUSTWATER.xs[0] - 20, maxX: RUSTWATER.xs[RUSTWATER.xs.length - 1] + 20, minZ: RUSTWATER.zs[0] - 20, maxZ: RUSTWATER.zs[RUSTWATER.zs.length - 1] + 20 },
 ];
 const FEATURE_RECTS = [
   { minX: AIRSTRIP.minX, maxX: AIRSTRIP.maxX, minZ: AIRSTRIP.minZ, maxZ: AIRSTRIP.maxZ },
@@ -1392,7 +1397,7 @@ function scatterCountryside(ctx: ChunkBuildContext, lod: Lod): void {
     const hz = hash2(k * 3 + 2, seedBase + k, 9002);
     const x = minX + 4 + hx * (WORLD.chunk - 8);
     const z = minZ + 4 + hz * (WORLD.chunk - 8);
-    if (z > -432) continue;
+    if (z > CITY.minZ - 32) continue;
     if (regionAt(x, z) !== 'countryside') continue;
     const h = terrainHeight(x, z);
     if (h < 0.2) continue;
@@ -1411,7 +1416,7 @@ function scatterCountryside(ctx: ChunkBuildContext, lod: Lod): void {
   for (let k = 0; k < 36; k++) {
     const x = minX + 6 + hash2(seedBase + k, 17 + k, 9011) * (WORLD.chunk - 12);
     const z = minZ + 6 + hash2(908 + k, seedBase + k, 9012) * (WORLD.chunk - 12);
-    if (z > -440 || regionAt(x, z) !== 'countryside') continue;
+    if (z > CITY.minZ - 40 || regionAt(x, z) !== 'countryside') continue;
     if (inBlockedZone(x, z, 12)) continue;
     if (Math.hypot(x - LAKE.x, z - LAKE.z) < 585) continue;
     const h = terrainHeight(x, z);
@@ -1426,7 +1431,7 @@ function scatterCountryside(ctx: ChunkBuildContext, lod: Lod): void {
   for (let k = 0; k < 30; k++) {
     const x = minX + 5 + hash2(seedBase + k, 31 + k, 9021) * (WORLD.chunk - 10);
     const z = minZ + 5 + hash2(77 + k, seedBase + k, 9022) * (WORLD.chunk - 10);
-    if (z > -430 || regionAt(x, z) !== 'countryside') continue;
+    if (z > CITY.minZ - 30 || regionAt(x, z) !== 'countryside') continue;
     if (inBlockedZone(x, z, 6)) continue;
     if (Math.hypot(x - LAKE.x, z - LAKE.z) < 545) continue;
     if (hash2(seedBase + k, k, 9023) > 0.6) continue;
@@ -1442,7 +1447,7 @@ function scatterCountryside(ctx: ChunkBuildContext, lod: Lod): void {
   for (let k = 0; k < 8; k++) {
     const x = minX + 8 + hash2(seedBase + k, 41 + k, 9031) * (WORLD.chunk - 16);
     const z = minZ + 8 + hash2(93 + k, seedBase + k, 9032) * (WORLD.chunk - 16);
-    if (z > -432 || regionAt(x, z) !== 'countryside') continue;
+    if (z > CITY.minZ - 32 || regionAt(x, z) !== 'countryside') continue;
     if (inBlockedZone(x, z, 8)) continue;
     if (Math.hypot(x - LAKE.x, z - LAKE.z) < 555) continue;
     if (ROADS.isNearRoad(x, z, 4)) continue;
@@ -1452,11 +1457,11 @@ function scatterCountryside(ctx: ChunkBuildContext, lod: Lod): void {
   }
   // --- Occasional log cabin near a road ---
   const cabinRoll = hash2(ctx.cx * 3 + 1, ctx.cz * 5 + 2, 9041);
-  if (cabinRoll < 0.14 && ctx.cz <= 7) {
+  if (cabinRoll < 0.14 && ctx.cz <= 10) {
     for (let attempt = 0; attempt < 6; attempt++) {
       const x = minX + 60 + hash2(seedBase + attempt, 57, 9042) * (WORLD.chunk - 120);
       const z = minZ + 60 + hash2(59, seedBase + attempt, 9043) * (WORLD.chunk - 120);
-      if (z > -470 || inBlockedZone(x, z, 24) || Math.hypot(x - LAKE.x, z - LAKE.z) < 600) continue;
+      if (z > CITY.minZ - 70 || inBlockedZone(x, z, 24) || Math.hypot(x - LAKE.x, z - LAKE.z) < 600) continue;
       if (ROADS.isNearRoad(x, z, 12)) continue;
       if (nearKeepClear(x, z, 14)) continue;
       if (terrainNormal(x, z, 3).ny < 0.9) continue;
@@ -1491,8 +1496,8 @@ function scatterDesert(ctx: ChunkBuildContext, lod: Lod): void {
 
   // --- Mesas ---
   const mesaSpots: Array<{ x: number; z: number; r: number }> = [];
-  if (ctx.cx === 13 && ctx.cz === 14) {
-    mesaSpots.push({ x: 2585, z: 3395, r: 34 });
+  if (ctx.cx === 21 && ctx.cz === 20) {
+    mesaSpots.push({ x: 3985, z: 3395, r: 34 });
   } else if (hash2(ctx.cx * 7 + 3, ctx.cz * 11 + 5, 9201) < 0.42) {
     const mx = minX + 110 + hash2(seedBase + 3, 71, 9202) * (WORLD.chunk - 220);
     const mz = minZ + 110 + hash2(73, seedBase + 3, 9203) * (WORLD.chunk - 220);
@@ -1593,7 +1598,7 @@ export function buildWildChunk(ctx: ChunkBuildContext, lod: Lod): void {
   buildTerrainMesh(ctx, lod);
   buildWildRoads(ctx, lod);
   buildBridge(ctx, lod);
-  if (ctx.cx === 8 && ctx.cz === 13) buildTunnelFull(ctx, lod);
+  if (ctx.cx === TUNNEL_CHUNK.cx && ctx.cz === TUNNEL_CHUNK.cz) buildTunnelFull(ctx, lod);
   buildPiersForChunk(ctx, lod);
 
   const tblocks = ensureTownBlocks().get(`${ctx.cx},${ctx.cz}`);

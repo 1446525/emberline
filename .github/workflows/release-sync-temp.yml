@@ -1,0 +1,111 @@
+name: Release v0.7.0 (sync main + native IPA)
+
+on:
+  push:
+    branches: [release/v0.7.0]
+
+permissions:
+  contents: write
+
+jobs:
+  sync-main:
+    name: Sync working tree onto main
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Replace main tree with this branch snapshot
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          SRC=$(git rev-parse HEAD)
+          git checkout -B main origin/main
+          git rm -rq --ignore-unmatch .
+          git checkout "$SRC" -- .
+          git rm -q --ignore-unmatch .github/workflows/release-sync-temp.yml .github/workflows/sync-wf-temp.yml
+          git add -A
+          if git diff --cached --quiet; then
+            echo "main already matches snapshot"
+          else
+            git commit -m "feat: 14 km city with enterable buildings, shops, street life and upper floors; native MetalFX graphics"
+            git push origin main
+          fi
+          git log --oneline -1
+
+  device:
+    name: Build unsigned native IPA and publish release v0.7.0
+    needs: sync-main
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Record main commit
+        id: head
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: ios-native
+        run: xcodegen generate
+      - name: Build app for device (arm64, unsigned)
+        working-directory: ios-native
+        run: |
+          set -o pipefail
+          xcodebuild -project Emberline.xcodeproj -scheme Emberline -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= build 2>&1 | tee build-device.log
+          echo "Build finished (exit ${PIPESTATUS[0]})"
+      - name: Verify build succeeded
+        working-directory: ios-native
+        run: |
+          grep -n "BUILD SUCCEEDED" build-device.log | tail -2
+          test -d build/Build/Products/Release-iphoneos/Emberline.app
+      - name: Package unsigned IPA
+        working-directory: ios-native
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Release-iphoneos/Emberline.app
+          test -d ${APP}
+          rm -rf Payload Emberline-native-unsigned.ipa Emberline-native-unsigned.ipa.sha256
+          mkdir -p Payload
+          cp -R ${APP} Payload/
+          python3 tools/package_ipa.py Payload Emberline-native-unsigned.ipa
+          ls -la Emberline-native-unsigned.ipa Emberline-native-unsigned.ipa.sha256
+      - name: Upload unsigned native IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Emberline-native-unsigned-ipa-v0.7.0
+          path: |
+            ios-native/Emberline-native-unsigned.ipa
+            ios-native/Emberline-native-unsigned.ipa.sha256
+            ios-native/build-device.log
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish release v0.7.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.7.0
+          name: EMBERLINE Native v0.7.0 — unsigned iOS build (milestone 2)
+          body: |
+            Unsigned iPhone build of EMBERLINE Native (Swift + Metal + SwiftUI) from `main` commit `${{ steps.head.outputs.sha }}`.
+
+            Includes the latest native graphics work (MetalFX temporal denoised upscaler, MetalFX frame interpolation with in-order pacing, 1080p output cap with 720p internal render, simplified Graphics settings) and the latest web game sources (14 km Port Caligo, enterable buildings, shops, street life, and stairs/elevators/upper floors).
+
+            **This IPA is not code-signed.** It does not install on an iPhone as-is. Re-sign it with your own Apple developer certificate and provisioning profile first — see `docs/SIGNING.md`.
+
+            - `Emberline-native-unsigned.ipa` — unsigned device build (arm64, iOS 17+)
+            - `Emberline-native-unsigned.ipa.sha256` — checksum file
+            - `build-device.log` — full xcodebuild log
+          files: |
+            ios-native/Emberline-native-unsigned.ipa
+            ios-native/Emberline-native-unsigned.ipa.sha256
+            ios-native/build-device.log
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false

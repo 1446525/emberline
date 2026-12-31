@@ -37,6 +37,7 @@ async function boot(): Promise<void> {
     get game() { return game; },
     ready: () => game.isReady(),
     state: () => game.getDebugState(),
+    buildings: () => game.debugBuildings(),
     start: () => game.startFromUI(),
     teleport: (x: number, z: number, heading?: number) => game.debugTeleport(x, z, heading),
     setTime: (h: number) => game.setTime(h),

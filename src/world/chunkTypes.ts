@@ -2,6 +2,7 @@
 import type { AABB } from './collision';
 import { GeoBucket } from './geometry';
 import type { GameMaterials } from './materials';
+import type { ShopSite } from './shops';
 
 export interface LampSpawn { x: number; y: number; z: number; color: number }
 export interface SignPost { id: string; x: number; z: number; y: number }
@@ -15,8 +16,10 @@ export class ChunkBuildContext {
   high: GeoBucket | null;
   colliders: AABB[] = [];
   lamps: LampSpawn[] = [];
+  shops: ShopSite[] = [];
   collectColliders = true;
   collectLamps = true;
+  collectShops = true;
   signsUsed = 0;
   billboardsUsed = 0;
 

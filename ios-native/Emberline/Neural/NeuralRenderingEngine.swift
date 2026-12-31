@@ -2,6 +2,7 @@ import Foundation
 import Metal
 import MetalKit
 import QuartzCore
+import CoreVideo
 import EmberCore
 import EmberRender
 
@@ -23,6 +24,7 @@ final class NeuralRenderingEngine {
     let occlusion = NeuralOcclusionHandler()
     let quality = NeuralQualityController()
     let frameGen: NeuralFrameGeneration
+    let framePresentation: NeuralFramePresentation
     var capabilities = NeuralCapabilityReport()
 
     private var lastSettings: NeuralGraphicsSettings
@@ -33,6 +35,20 @@ final class NeuralRenderingEngine {
     var lastPresentedDecision: NeuralFrameDecision?
     var lastSimFPS: Double = 60
     var frameGenConfiguring = false
+    /// Last two captured rendered frames (at RIFE model resolution), used to submit adjacent pairs.
+    var recentCaptures: [CVPixelBuffer] = []
+    var lastCaptureTime: CFTimeInterval = 0
+    /// Frame-generation pacing (see NeuralFramePresentation.swift): when the cadence policy asks
+    /// for an interpolated frame after a rendered one, the next 3D render is held until that
+    /// frame is presented, so it lands in order between the two frames it was computed from.
+    var awaitingGeneration = false
+    var awaitingToken = 0
+    var awaitingSince: CFTimeInterval = 0
+    /// How long the current wait phase (GPU finish, then inference) may hold the next render.
+    var awaitingTimeout: CFTimeInterval = 0.15
+    var nextGenerationToken = 0
+    var lastDisplayTick: CFTimeInterval = 0
+    var displayInterval: CFTimeInterval = 1.0 / 60.0
 
     init(device: MTLDevice, settingsModel: NeuralGraphicsModel, modelDirectory: URL?) {
         self.device = device
@@ -51,6 +67,7 @@ final class NeuralRenderingEngine {
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
         } ?? []
         self.frameGen = NeuralFrameGeneration(device: device, modelURLs: rifeURLs)
+        self.framePresentation = NeuralFramePresentation(device: device)
         let cap = NeuralDeviceCapabilities.query(device: device, modelDirectory: modelDirectory)
         self.capabilities = cap
         settingsModel.capabilities = cap
@@ -66,15 +83,21 @@ final class NeuralRenderingEngine {
         let s = settingsModel.settings
         let method = s.frameGeneration && s.frameGenIntensity > 0 ? s.frameGenMethod : .off
         let intensity = method == .off ? 0 : min(max(s.frameGenIntensity, 0), 100)
-        let request = "\(method.rawValue):\(intensity)"
+        let quality: NeuralGraphicsQuality = method == .off ? .off : s.frameGenQuality
+        let request = "\(method.rawValue):\(intensity):\(quality.rawValue)"
         guard request != configuredFrameGenRequest else { return }
         frameGenConfiguring = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let result = self.frameGen.configure(method: method, intensity: intensity)
+            let result = self.frameGen.configure(method: method, intensity: intensity, quality: quality)
             DispatchQueue.main.async {
                 self.frameGenConfiguring = false
                 self.configuredFrameGenRequest = request
+                self.recentCaptures.removeAll()
+                self.awaitingGeneration = false
+                self.frameGen.discardGeneratedFrame()
+                self.framePresentation.discardPendingGeneration()
+                self.framePresentation.resetGenerationState()
                 self.capabilities.videoToolboxInterpolation = result.backend == .videoToolbox
                 self.capabilities.rifeStatus = result.statusText
                 self.capabilities.rifeModelCount = self.frameGen.availableModelSizes.count
@@ -88,30 +111,48 @@ final class NeuralRenderingEngine {
         let s = settingsModel.settings
         let method = s.frameGeneration && s.frameGenIntensity > 0 ? s.frameGenMethod : .off
         let intensity = method == .off ? 0 : min(max(s.frameGenIntensity, 0), 100)
-        return "\(method.rawValue):\(intensity)" != configuredFrameGenRequest
+        let quality: NeuralGraphicsQuality = method == .off ? .off : s.frameGenQuality
+        return "\(method.rawValue):\(intensity):\(quality.rawValue)" != configuredFrameGenRequest
     }
+
+    /// Internal render target: 720p (720 lines at the output aspect ratio), upscaled into the
+    /// 1080p-capped drawable (`MetalCanvasView`).
+    static let internalRenderHeight = 720
 
     /// The pipeline decision for the next frame. Recomputed when settings change.
     func decision(requestedInternalSize: (Int, Int), outputSize: (Int, Int), now: CFTimeInterval) -> NeuralFrameDecision {
         let s = settingsModel.settings.clamped()
         var d = NeuralFrameDecision()
         d.settings = s
+        let outW = max(outputSize.0, 1), outH = max(outputSize.1, 1)
+        let aspect = Float(max(requestedInternalSize.0, 1)) / Float(max(requestedInternalSize.1, 1))
+        // Internal render target: 720p, never larger than the 1080p-capped output. Everything
+        // smaller than the output is upscaled into it (MetalFX temporal or resample fallback).
+        let maxInternalHeight = min(Float(outH), Float(NeuralRenderingEngine.internalRenderHeight))
+        let maxScale = maxInternalHeight / Float(outH)
+        let requestedScale = min(s.renderScale, maxScale)
         // Dynamic quality (measured inputs come from the last published metrics).
         let m = monitor.metrics
-        let decided = quality.update(now: now, requested: s.renderScale, dynamic: s.dynamicResolution && s.automaticQuality,
+        let decided = quality.update(now: now, requested: requestedScale, dynamic: s.dynamicResolution && s.automaticQuality,
                                      thermalAware: s.thermalAware, gpuMs: m.gpuMs, cpuMs: m.cpuMs, memoryMB: m.memoryMB)
-        d.effectiveScale = decided.effectiveScale
+        d.effectiveScale = min(decided.effectiveScale, maxScale)
         d.qualityReason = decided.reason
-        let aspect = Float(max(requestedInternalSize.0, 1)) / Float(max(requestedInternalSize.1, 1))
-        let baseW = Float(outputSize.0), baseH = Float(outputSize.1)
-        // Effective internal size at the decided scale (rounded to even pixels).
-        var w = Int((baseW * d.effectiveScale).rounded())
-        var h = Int((baseH * d.effectiveScale).rounded())
-        w = max(2, w & ~1); h = max(2, h & ~1)
+        func roundedEven(_ value: Float) -> Int { max(2, Int((value / 2).rounded()) * 2) }
+        // Effective internal size at the decided scale (rounded to even pixels), capped at 720p.
+        var h = roundedEven(Float(outH) * d.effectiveScale)
+        var w = roundedEven(Float(h) * aspect)
         if aspect > 0 && w / h > 2 { w = h * 2 }
+        let capH = roundedEven(maxInternalHeight)
+        if h > capH {
+            h = capH
+            w = roundedEven(Float(capH) * aspect)
+        }
+        w = min(w, max(2, outW & ~1))
+        h = min(h, max(2, outH & ~1))
         d.internalWidth = w; d.internalHeight = h
-        d.useTemporalUpscale = s.temporalUpscaling && d.effectiveScale < 0.999 && (temporal.isMetalFXAvailable || true)
-        d.useMetalFX = s.temporalUpscaling && s.upscaler == .metalFX && temporal.isMetalFXAvailable && d.effectiveScale < 0.999
+        let upscaling = w < outW || h < outH
+        d.useTemporalUpscale = upscaling
+        d.useMetalFX = s.temporalUpscaling && s.upscaler == .metalFX && temporal.isMetalFXAvailable && upscaling
         d.useNeuralDetail = s.neuralDetailEnhancement && s.neuralSuperResolution && superResolution.isAvailable
         d.useDenoise = s.neuralDenoising && denoiser.isAvailable
         d.denoiseStrength = s.preset == .performance ? 0.25 : (s.preset == .quality ? 0.5 : 0.35)
@@ -130,12 +171,12 @@ final class NeuralRenderingEngine {
 
     /// Called after the main frame is committed and presented.
     func frameDidPresent(now: CFTimeInterval, simFPS: Double, internalSize: (Int, Int), outputSize: (Int, Int), decision: NeuralFrameDecision) {
-        let m = monitor.publish(now: now, simFPS: simFPS, generated: frameGen.generatedCount,
+        let m = monitor.publish(now: now, simFPS: simFPS, generated: frameGen.displayedCount,
                                 intensity: decision.frameGenIntensity,
                                 internalSize: internalSize, outputSize: outputSize,
                                 model: modelManager.activeModelName,
-                                upscaler: decision.useMetalFX ? "MetalFX Temporal" : (decision.effectiveScale < 0.999 ? "Bilinear (fallback)" : "Native"),
-                                frameGen: decision.useFrameGen ? "\(decision.frameGenBackend.rawValue) (\(frameGen.statusText))" : "off",
+                                upscaler: decision.useMetalFX ? temporal.metalFXModelName : (decision.effectiveScale < 0.999 ? "Bilinear (fallback)" : "Native"),
+                                frameGen: decision.useFrameGen ? frameGen.statusText : "off",
                                 active: decision.useFrameGen)
         if let m = m {
             settingsModel.capabilities.rifeStatus = frameGen.statusText

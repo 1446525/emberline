@@ -33,6 +33,7 @@ extension NeuralRenderingEngine: NeuralRenderHooks {
         p.useDetail = decision.useNeuralDetail
         p.detailAmount = decision.detailAmount
         p.useAO = decision.ambientOcclusion
+        p.useFrameGen = decision.useFrameGen
         return p
     }
 

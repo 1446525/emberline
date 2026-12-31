@@ -1,12 +1,15 @@
 // Structs shared with Shaders.metal. Field order and types must match the Metal
 // declarations in Emberline/Shaders/Shaders.metal byte for byte.
 import Foundation
+import Metal
 import EmberCore
 
 /// Per-frame constants: matrices, camera basis and lighting.
 public struct FrameUniforms {
     public var viewProjection: Mat4 = .zero
     public var lightViewProjection: Mat4 = .zero
+    /// Extra near shadow cascade (tight box around the camera target for crisp contact shadows).
+    public var nearLightViewProjection: Mat4 = .zero
     /// xyz = eye position, w = time in seconds.
     public var cameraPos: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 0)
     /// xyz = forward, w = tanHalfFovX.
@@ -14,9 +17,9 @@ public struct FrameUniforms {
     /// xyz = right, w = tanHalfFovY.
     public var cameraRight: SIMD4<Float> = SIMD4<Float>(1, 0, 0, 1)
     public var cameraUp: SIMD4<Float> = SIMD4<Float>(0, 1, 0, 0)
-    /// xyz = direction to the sun, w = sun intensity.
+    /// xyz = direction to the sun (or moon at night), w = light intensity.
     public var sunDir: SIMD4<Float> = SIMD4<Float>(0, 1, 0, 1)
-    /// rgb = sun colour, w = exposure.
+    /// rgb = light colour, w = exposure.
     public var sunColor: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1)
     /// rgb = zenith sky colour, w = ambient intensity.
     public var skyColor: SIMD4<Float> = SIMD4<Float>(0.4, 0.5, 0.8, 0.4)
@@ -24,6 +27,8 @@ public struct FrameUniforms {
     public var groundColor: SIMD4<Float> = SIMD4<Float>(0.2, 0.2, 0.2, 0)
     /// rgb = horizon and fog colour, w = fog density.
     public var fogColor: SIMD4<Float> = SIMD4<Float>(0.7, 0.7, 0.7, 0.0005)
+    /// x = wetness 0...1, y = night factor 0...1, z = rain 0...1, w = unused.
+    public var weather: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 0)
 
     public init() {}
 }
@@ -57,12 +62,15 @@ public struct PostUniforms {
     public var params: SIMD4<Float> = SIMD4<Float>(1.05, 0.85, 0, 0)
     /// x = bloom threshold, y = knee, z = aspect, w = vignette.
     public var params2: SIMD4<Float> = SIMD4<Float>(1.0, 0.6, 1.0, 0.28)
+    /// x = depth-of-field focus distance, y = DOF strength, z = camera motion blur strength, w = film grain.
+    public var params3: SIMD4<Float> = SIMD4<Float>(20, 0.22, 0, 0.035)
 
     public init() {}
 
-    public init(params: SIMD4<Float>, params2: SIMD4<Float>) {
+    public init(params: SIMD4<Float>, params2: SIMD4<Float>, params3: SIMD4<Float> = SIMD4<Float>(20, 0.22, 0, 0.035)) {
         self.params = params
         self.params2 = params2
+        self.params3 = params3
     }
 }
 
@@ -115,8 +123,42 @@ public struct NeuralRenderParams {
     public var reflectionScale: Float = 1.0
     public var shadowQuality: Float = 1.0
     public var useRayTracing: Bool = false
+    public var useFrameGen: Bool = false
     public var jitter: SIMD2<Float> = .zero
     public init() {}
+}
+
+/// Inputs for the frame-generation hook: the final display-space colour, the depth and
+/// screen-space motion vectors at the render resolution, and the camera state the
+/// interpolator needs to scale reprojection and occlusion correctly.
+public struct NeuralFrameGenInputs {
+    public var color: MTLTexture
+    public var depth: MTLTexture
+    public var motion: MTLTexture?
+    public var viewMatrix: Mat4
+    public var projectionMatrix: Mat4
+    public var fieldOfViewDegrees: Float
+    public var nearPlane: Float
+    public var farPlane: Float
+    public var deltaTime: Float
+    public var width: Int
+    public var height: Int
+
+    public init(color: MTLTexture, depth: MTLTexture, motion: MTLTexture?, viewMatrix: Mat4,
+                projectionMatrix: Mat4, fieldOfViewDegrees: Float, nearPlane: Float,
+                farPlane: Float, deltaTime: Float, width: Int, height: Int) {
+        self.color = color
+        self.depth = depth
+        self.motion = motion
+        self.viewMatrix = viewMatrix
+        self.projectionMatrix = projectionMatrix
+        self.fieldOfViewDegrees = fieldOfViewDegrees
+        self.nearPlane = nearPlane
+        self.farPlane = farPlane
+        self.deltaTime = deltaTime
+        self.width = width
+        self.height = height
+    }
 }
 
 /// The renderer calls these hooks at fixed points of the frame. The app implements them
@@ -126,4 +168,13 @@ public protocol NeuralRenderHooks: AnyObject {
     func neuralParams(drawableWidth: Int, drawableHeight: Int) -> NeuralRenderParams
     /// Reports the real metrics of the frame that was just committed.
     func neuralFramePresented(internalWidth: Int, internalHeight: Int, outputWidth: Int, outputHeight: Int, viewProjection: Mat4, useMetalFX: Bool, gpuSeconds: Double)
+    /// Called once the final display-space frame texture and its neural inputs (depth, motion
+    /// vectors, camera matrices) are ready, before the command buffer is committed. Hooks may
+    /// encode extra GPU work such as MetalFX frame interpolation or a frame-generation capture
+    /// pass into `commandBuffer`; the colour texture is the exact image being presented this frame.
+    func neuralFrameGenInputs(_ inputs: NeuralFrameGenInputs, commandBuffer: MTLCommandBuffer)
+}
+
+public extension NeuralRenderHooks {
+    func neuralFrameGenInputs(_ inputs: NeuralFrameGenInputs, commandBuffer: MTLCommandBuffer) {}
 }

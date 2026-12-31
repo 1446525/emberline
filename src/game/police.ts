@@ -437,9 +437,11 @@ export class PoliceSystem {
   }
 
   private randomEdgePoseNear(px: number, pz: number, minD: number, maxD: number): { edge: RoadEdge; edgeId: number; dir: 1 | -1; x: number; z: number; y: number; heading: number; idx: number } | null {
-    const edges = ROADS.trafficEdges;
+    // Restrict to nearby edges so dispatch stays fast and reliable on the larger road graph.
+    const near = ROADS.edgesNear(px, pz, Math.max(1, minD - 40), maxD + 40, (e) => !e.tunnel && !e.bridge);
+    if (near.length === 0) return null;
     for (let attempt = 0; attempt < 40; attempt++) {
-      const e = edges[Math.floor(Math.random() * edges.length)];
+      const e = near[Math.floor(Math.random() * near.length)];
       if (e.tunnel || e.bridge) continue;
       const m = e.points[Math.floor(e.points.length / 2)];
       const d = Math.hypot(m.x - px, m.z - pz);

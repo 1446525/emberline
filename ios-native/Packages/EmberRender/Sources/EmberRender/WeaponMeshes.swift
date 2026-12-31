@@ -49,22 +49,23 @@ private struct WeaponParts {
         builders[part] = g
     }
 
-    /// Rounded box with smooth fillets (receivers, slides, sights, pads).
+    /// Rounded box with smooth fillets (receivers, slides, sights, pads), tessellated at 3x the
+    /// base fillet count and 2x the face count for the high-poly pass.
     mutating func rounded(_ part: WeaponPart, x: Float, y: Float, z: Float, w: Float, h: Float, l: Float, radius: Float, fillet: Int = 2, face: Int = 1) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addRoundedBox(center: Vec3(x, y, z), size: Vec3(w, h, l), radius: radius, filletSegments: fillet, faceSegments: face)
+        g.addRoundedBox(center: Vec3(x, y, z), size: Vec3(w, h, l), radius: radius, filletSegments: fillet * 3, faceSegments: face * 2)
         builders[part] = g
     }
 
     mutating func lathe(_ part: WeaponPart, x: Float, y: Float, z: Float, profile: [LathePoint], axis: CylinderAxis = .z, segments: Int = 24) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addLathe(center: Vec3(x, y, z), profile: profile, segments: segments, axis: axis)
+        g.addLathe(center: Vec3(x, y, z), profile: profile, segments: segments * 3, axis: axis, profileSubdivisions: 5)
         builders[part] = g
     }
 
     mutating func capsule(_ part: WeaponPart, x: Float, y: Float, z: Float, radius: Float, height: Float, axis: CylinderAxis = .z, segments: Int = 12) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addCapsule(center: Vec3(x, y, z), radius: radius, height: height, segments: segments, capRings: 4, axis: axis)
+        g.addCapsule(center: Vec3(x, y, z), radius: radius, height: height, segments: segments * 2, capRings: 10, axis: axis)
         builders[part] = g
     }
 
@@ -80,7 +81,7 @@ private struct WeaponParts {
     /// Swept round tube through a polyline (trigger guards, stock rails, gas tubes).
     mutating func tubePath(_ part: WeaponPart, points: [Vec3], radius: Float, segments: Int = 10, caps: Bool = true) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addTube(points: points, radius: radius, segments: segments, caps: caps)
+        g.addTube(points: points, radius: radius, segments: segments * 2, caps: caps, pathSubdivisions: 5)
         builders[part] = g
     }
 
@@ -101,7 +102,7 @@ private struct WeaponParts {
     /// Loft along +Z (`LoftSection.y` = height centre, `.z` = Z position).
     mutating func loft(_ part: WeaponPart, _ sections: [LoftSection], segments: Int = 20) {
         var g = builders[part] ?? GeometryBuilder()
-        g.addLoft(sections: sections, segments: segments)
+        g.addLoft(sections: sections, segments: segments * 3, subdivisions: 4)
         builders[part] = g
     }
 
@@ -110,7 +111,7 @@ private struct WeaponParts {
     mutating func verticalLoft(_ part: WeaponPart, _ sections: [LoftSection], segments: Int = 20) {
         var g = builders[part] ?? GeometryBuilder()
         var loft = GeometryBuilder()
-        loft.addLoft(sections: sections.map { LoftSection(x: $0.x, y: -$0.z, z: $0.y, halfWidth: $0.halfWidth, halfHeight: $0.halfHeight, exponent: $0.exponent) }, segments: segments)
+        loft.addLoft(sections: sections.map { LoftSection(x: $0.x, y: -$0.z, z: $0.y, halfWidth: $0.halfWidth, halfHeight: $0.halfHeight, exponent: $0.exponent) }, segments: segments * 3, subdivisions: 4)
         g.append(loft.mesh, transform: Mat4.rotationX(-Float.pi * 0.5))
         builders[part] = g
     }

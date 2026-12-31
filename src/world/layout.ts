@@ -1,5 +1,5 @@
 // City grid geometry, water checks, special sites and points of interest.
-import { CITY, HARBOR, BRIDGE, WORLD } from '../config';
+import { CITY, HARBOR, BRIDGE, LAKE, WORLD } from '../config';
 
 export interface Bounds { minX: number; maxX: number; minZ: number; maxZ: number }
 
@@ -36,7 +36,7 @@ export function cityNodeExists(i: number, j: number): boolean {
   if (i < 0 || j < 0 || i > CITY.lines || j > CITY.lines) return false;
   const x = cityXLine(i);
   const z = cityZLine(j);
-  // Nodes inside the bay water are removed. The quay boulevard at z = 3472 (j = 22) stays.
+  // Nodes inside the bay water are removed. The quay boulevard at z = 6420 (j = 45) stays.
   if (inHarborWater(x, z)) return false;
   if (inHarborWater(x - 14, z) && inHarborWater(x + 14, z)) return false;
   return true;
@@ -95,7 +95,7 @@ export function bayBridgeProjection(x: number, z: number): { along: number; late
 }
 
 export function lakeDistance(x: number, z: number): number {
-  return Math.hypot(x + 900, z + 1900);
+  return Math.hypot(x - LAKE.x, z - LAKE.z);
 }
 
 export function worldToChunk(x: number, z: number): { cx: number; cz: number } {
@@ -168,24 +168,24 @@ function bsite(id: string, i: number, j: number, name: string, kind: SpecialSite
 }
 
 export const SPECIAL_SITES: SpecialSite[] = [
-  // Rhea's apartment, Little Marisol, block (19,12) west side, door faces the north street.
-  bsite('safehouse', 19, 12, "Rhea's Apartment", 'safehouse', 0.05, 0.5, 0.06, 0.52, 13.5, 'n', 0.45, 'safehouse', '#ff9d3c', 'brownstone'),
+  // Rhea's apartment, Little Marisol, block (38,22) west side, door faces the north street.
+  bsite('safehouse', 38, 22, "Rhea's Apartment", 'safehouse', 0.05, 0.5, 0.06, 0.52, 13.5, 'n', 0.45, 'safehouse', '#ff9d3c', 'brownstone'),
   // Ironworks Armory, block north of the apartment, door faces north.
-  bsite('armory', 19, 11, 'Ironworks Armory', 'armory', 0.06, 0.56, 0.06, 0.5, 12.5, 'n', 0.5, 'armory', '#ffb347', 'brick_red'),
+  bsite('armory', 38, 21, 'Ironworks Armory', 'armory', 0.06, 0.56, 0.06, 0.5, 12.5, 'n', 0.5, 'armory', '#ffb347', 'brick_red'),
   // Harborlight Diner on the harbor waterfront, door faces south toward Docklands Blvd and the bay.
-  bsite('dinerHarbor', 7, 21, 'Harborlight Diner', 'diner', 0.16, 0.66, 0.38, 0.97, 8.5, 's', 0.5, 'dinerHarbor', '#ffcf6b', 'stucco'),
-  // Calloway Auto, block (20,12), big roll-up bay and a pedestrian door facing north.
-  bsite('garage', 20, 12, 'Calloway Auto', 'garage', 0.08, 0.86, 0.1, 0.62, 10.5, 'n', 0.22, 'garage', '#4bd6c8', 'metal'),
-  // Caligo PD 3rd Precinct, block (14,8), door faces north.
-  bsite('precinct', 14, 8, 'Caligo PD — 3rd Precinct', 'precinct', 0.1, 0.8, 0.08, 0.6, 16.5, 'n', 0.5, 'precinct', '#7bd3ff', 'deco_stone'),
-  // Caligo Spire landmark tower, block (10,12), door faces north toward Ember Avenue.
-  bsite('spire', 10, 12, 'Caligo Spire', 'tower', 0.2, 0.8, 0.16, 0.8, 278, 'n', 0.5, undefined, '#ffb347', 'glass_dark'),
+  bsite('dinerHarbor', 12, 44, 'Harborlight Diner', 'diner', 0.16, 0.66, 0.38, 0.97, 8.5, 's', 0.5, 'dinerHarbor', '#ffcf6b', 'stucco'),
+  // Calloway Auto, block (39,22), big roll-up bay and a pedestrian door facing north.
+  bsite('garage', 39, 22, 'Calloway Auto', 'garage', 0.08, 0.86, 0.1, 0.62, 10.5, 'n', 0.22, 'garage', '#4bd6c8', 'metal'),
+  // Caligo PD 3rd Precinct, block (27,21), door faces north.
+  bsite('precinct', 27, 21, 'Caligo PD — 3rd Precinct', 'precinct', 0.1, 0.8, 0.08, 0.6, 16.5, 'n', 0.5, 'precinct', '#7bd3ff', 'deco_stone'),
+  // Caligo Spire landmark tower, block (19,23), door faces north toward Ember Avenue.
+  bsite('spire', 19, 23, 'Caligo Spire', 'tower', 0.2, 0.8, 0.16, 0.8, 278, 'n', 0.5, undefined, '#ffb347', 'glass_dark'),
   // Rustwater Diner in the desert town (computed by hand; not a city block).
   {
     id: 'dinerRustwater', blockI: -1, blockJ: -1, name: 'Rustwater Diner', kind: 'diner',
-    minX: 1848, maxX: 1912, minZ: 1256, maxZ: 1310, height: 5.4,
-    doorX: 1884, doorZ: 1310, doorNX: 0.2, doorNZ: 0.98, interiorId: 'dinerRustwater',
-    exitX: 1885, exitZ: 1313.5, signColor: '#ff8a3c', style: 'adobe',
+    minX: 3248, maxX: 3312, minZ: 1256, maxZ: 1310, height: 5.4,
+    doorX: 3284, doorZ: 1310, doorNX: 0.2, doorNZ: 0.98, interiorId: 'dinerRustwater',
+    exitX: 3285, exitZ: 1313.5, signColor: '#ff8a3c', style: 'adobe',
   },
 ];
 
@@ -205,26 +205,27 @@ export const POI = {
   armoryDoor: { x: SPECIAL_SITES[1].doorX, z: SPECIAL_SITES[1].doorZ, exitX: SPECIAL_SITES[1].exitX!, exitZ: SPECIAL_SITES[1].exitZ! },
   dinerDoor: { x: SPECIAL_SITES[2].doorX, z: SPECIAL_SITES[2].doorZ, exitX: SPECIAL_SITES[2].exitX!, exitZ: SPECIAL_SITES[2].exitZ! },
   garageDoor: { x: SPECIAL_SITES[3].doorX, z: SPECIAL_SITES[3].doorZ, exitX: SPECIAL_SITES[3].exitX!, exitZ: SPECIAL_SITES[3].exitZ! },
-  garageService: { x: -395, z: 1702 },
+  garageService: { x: -56, z: 2362 },
   precinctDoor: { x: SPECIAL_SITES[4].doorX, z: SPECIAL_SITES[4].doorZ, exitX: SPECIAL_SITES[4].exitX!, exitZ: SPECIAL_SITES[4].exitZ! },
   spireDoor: { x: SPECIAL_SITES[5].doorX, z: SPECIAL_SITES[5].doorZ, exitX: SPECIAL_SITES[5].exitX!, exitZ: SPECIAL_SITES[5].exitZ! },
-  rustwaterDinerDoor: { x: 1884, z: 1310, exitX: 1885, exitZ: 1314.5 },
+  rustwaterDinerDoor: { x: 3284, z: 1310, exitX: 3285, exitZ: 1314.5 },
   // Road / lot markers used by missions and activities
-  // Vanta Logistics yard frontage sits on 18th Street in Foundry Row (open roadway).
-  vantaYard: { x: -3420, z: 2768 },
-  vantaDock: { x: -3395, z: 2772 },
-  courierVan: { x: -3410, z: 2771, heading: -Math.PI / 2 },
-  harborBoatPier: { x: -2360, z: 3500 },
-  harborBoatStart: { x: -2368.5, z: 3538, heading: 0 },
-  harborBoatTarget: { x: -1990, z: 3812 },
-  harborBarge: { x: -1925, z: 3838 },
-  lakeBoatStart: { x: -669, z: -1524, heading: Math.PI },
-  rustwaterCenter: { x: 1900, z: 1360 },
-  airstripPickup: { x: 3245, z: 800, heading: Math.PI / 2 },
-  refineryDrop: { x: 3185, z: 2500 },
-  overlook: { x: -1500, z: -3200 },
-  pinehaven: { x: 900, z: -1400 },
-  hospital: { x: -1448, z: 2230 },
+  // Vanta Logistics yard frontage sits on 33rd Street in Foundry Row (open roadway).
+  vantaYard: { x: -6420, z: 4308 },
+  vantaDock: { x: -6395, z: 4312 },
+  courierVan: { x: -6410, z: 4311, heading: -Math.PI / 2 },
+  pier4: { x: -5620, z: 6418 },
+  harborBoatPier: { x: -5220, z: 6452 },
+  harborBoatStart: { x: -5228.5, z: 6490, heading: 0 },
+  harborBoatTarget: { x: -4820, z: 6780 },
+  harborBarge: { x: -4785, z: 6786 },
+  lakeBoatStart: { x: -669, z: -2624, heading: Math.PI },
+  rustwaterCenter: { x: 3300, z: 1360 },
+  airstripPickup: { x: 4645, z: 800, heading: Math.PI / 2 },
+  refineryDrop: { x: 4585, z: 2500 },
+  overlook: { x: -1500, z: -4300 },
+  pinehaven: { x: 900, z: -2500 },
+  hospital: { x: -312, z: -268 },
   riverVista: { x: -480, z: 1200 },
 } as const;
 
@@ -239,16 +240,16 @@ export interface CollectibleDef {
 }
 
 export const COLLECTIBLES: CollectibleDef[] = [
-  { id: 'ember-01', name: 'Ember Cache: Marisol Alley', hint: 'Behind the apartment block in Little Marisol', x: -520, z: 1858 },
-  { id: 'ember-02', name: 'Ember Cache: Spire Plaza', hint: 'At the foot of the Caligo Spire', x: -2222, z: 1728 },
-  { id: 'ember-03', name: 'Ember Cache: Pier 4', hint: 'At the far end of the long harbor pier', x: -2760, z: 3570, y: 0.42 },
-  { id: 'ember-04', name: 'Ember Cache: Sable Bridge', hint: 'On the great orange bridge over Lake Sable', x: -900, z: -1900, y: 5.0 },
-  { id: 'ember-05', name: 'Ember Cache: Timberline Church', hint: 'Beside the Pinehaven chapel', x: 705, z: -1548 },
-  { id: 'ember-06', name: 'Ember Cache: Old Mill Overlook', hint: 'At the end of Old Mill Road', x: -1490, z: -3194 },
-  { id: 'ember-07', name: 'Ember Cache: Rustwater Water Tower', hint: 'Under the Rustwater water tower', x: 2010, z: 1630 },
-  { id: 'ember-08', name: 'Ember Cache: Airstrip Hangar', hint: 'Behind the hangar at the desert airstrip', x: 3272, z: 756 },
-  { id: 'ember-09', name: 'Ember Cache: Refinery Gate', hint: 'Inside the old refinery perimeter', x: 3200, z: 2690 },
-  { id: 'ember-10', name: 'Ember Cache: Mesa Shadow', hint: 'At the foot of a desert mesa', x: 2540, z: 3340 },
+  { id: 'ember-01', name: 'Ember Cache: Marisol Alley', hint: 'Behind the apartment block in Little Marisol', x: -170, z: 2515 },
+  { id: 'ember-02', name: 'Ember Cache: Spire Plaza', hint: 'At the foot of the Caligo Spire', x: -3639, z: 2565 },
+  { id: 'ember-03', name: 'Ember Cache: Pier 4', hint: 'At the far end of the long harbor pier', x: -5620, z: 6516, y: 0.42 },
+  { id: 'ember-04', name: 'Ember Cache: Sable Bridge', hint: 'On the great orange bridge over Lake Sable', x: -900, z: -3000, y: 5.0 },
+  { id: 'ember-05', name: 'Ember Cache: Timberline Church', hint: 'Beside the Pinehaven chapel', x: 705, z: -2648 },
+  { id: 'ember-06', name: 'Ember Cache: Old Mill Overlook', hint: 'At the end of Old Mill Road', x: -1490, z: -4294 },
+  { id: 'ember-07', name: 'Ember Cache: Rustwater Water Tower', hint: 'Under the Rustwater water tower', x: 3410, z: 1630 },
+  { id: 'ember-08', name: 'Ember Cache: Airstrip Hangar', hint: 'Behind the hangar at the desert airstrip', x: 4672, z: 756 },
+  { id: 'ember-09', name: 'Ember Cache: Refinery Gate', hint: 'Inside the old refinery perimeter', x: 4600, z: 2690 },
+  { id: 'ember-10', name: 'Ember Cache: Mesa Shadow', hint: 'At the foot of a desert mesa', x: 3940, z: 3340 },
 ];
 
 export function clampToWorld(x: number, z: number, margin = 40): { x: number; z: number } {

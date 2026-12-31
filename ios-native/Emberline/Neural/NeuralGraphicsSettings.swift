@@ -24,12 +24,13 @@ enum NeuralGraphicsQuality: String, Codable, CaseIterable, Identifiable {
 }
 
 enum FrameGenMethod: String, Codable, CaseIterable, Identifiable {
-    case off, auto, videoToolbox, rife
+    case off, auto, metalFX, videoToolbox, rife
     var id: String { rawValue }
     var title: String {
         switch self {
         case .off: return "Off"
         case .auto: return "Auto (best available)"
+        case .metalFX: return "MetalFX Frame Interpolator"
         case .videoToolbox: return "VideoToolbox low-latency"
         case .rife: return "RIFE 4.25 Lite (Core ML)"
         }
@@ -42,7 +43,7 @@ enum UpscalerChoice: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .off: return "Off (native resolution)"
-        case .metalFX: return "MetalFX Temporal"
+        case .metalFX: return "MetalFX Temporal Denoised"
         case .neural: return "Neural Super-Resolution"
         }
     }
@@ -51,7 +52,8 @@ enum UpscalerChoice: String, Codable, CaseIterable, Identifiable {
 struct NeuralGraphicsSettings: Codable, Equatable {
     // Rendering quality
     var preset: GraphicsPreset = .balanced
-    /// Internal render scale relative to the drawable (0.5 ... 1.0). Layout: width x height in landscape.
+    /// Internal render scale relative to the 1080p-capped drawable (0.5 ... 1.0). Layout: width x height in landscape.
+    /// The internal render is capped at 720p and upscaled into the output.
     var renderScale: Float = 0.75
     var dynamicResolution: Bool = true
     var temporalUpscaling: Bool = true

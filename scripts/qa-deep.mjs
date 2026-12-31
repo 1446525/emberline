@@ -132,8 +132,8 @@ try {
     await adv(0.2);
     const mid = await state();
     assert(r && mid.mission && mid.mission.id === 'homecoming', `not started (r=${r})`);
-    assert(mid.mission.marker && Math.abs(mid.mission.marker.x + 2760) < 1 && Math.abs(mid.mission.marker.z - 3470) < 1, 'wrong marker');
-    await ev(() => window.__EMBER__.teleport(-2760, 3470, 0));
+    assert(mid.mission.marker && Math.abs(mid.mission.marker.x + 5620) < 1 && Math.abs(mid.mission.marker.z - 6418) < 1, 'wrong marker');
+    await ev(() => window.__EMBER__.teleport(-5620, 6418, 0));
     await adv(0.4);
     const s = await state();
     assert(s.missions.completed.includes('homecoming'), `not completed (mission=${JSON.stringify(s.mission)})`);
@@ -161,7 +161,7 @@ try {
     assert(entered && s.mission.stage === 1, `van not entered (stage=${s.mission && s.mission.stage}, mode=${s.player.mode})`);
     const heatAfterTheft = s.wanted.stars;
     assert(heatAfterTheft >= 2, `no heat after van theft (${heatAfterTheft})`);
-    await ev(() => { const v = window.__EMBER__.game.missions.active.vehicles[0]; v.x = -397; v.z = 1703; v.vx = 0; v.vz = 0; v.speed = 0; });
+    await ev(() => { const v = window.__EMBER__.game.missions.active.vehicles[0]; v.x = -58; v.z = 2363; v.vx = 0; v.vz = 0; v.speed = 0; });
     await adv(0.6);
     s = await state();
     assert(s.missions.completed.includes('hotcargo'), `not completed (stage=${s.mission && s.mission.stage}, player=${s.player.x},${s.player.z}, obj=${s.mission && s.mission.objective})`);
@@ -176,7 +176,7 @@ try {
     await adv(0.2);
     let s = await state();
     assert(r && s.mission && s.mission.id === 'ledger', `not started (r=${r})`);
-    await ev(() => window.__EMBER__.teleport(-3420, 2768, 0));
+    await ev(() => window.__EMBER__.teleport(-6420, 4308, 0));
     await adv(0.6);
     s = await state();
     assert(s.mission.stage === 1, `thugs not spawned (stage=${s.mission && s.mission.stage})`);
@@ -190,13 +190,13 @@ try {
     assert(thugs === 4, `expected 4 thugs, got ${thugs}`);
     assert(s.mission.stage === 2, `stage not 2 after kills (${s.mission && s.mission.stage})`);
     await ev(() => window.__EMBER__.setHeat(0));
-    await ev(() => window.__EMBER__.teleport(-3432, 2764, 0));
+    await ev(() => window.__EMBER__.teleport(-6432, 4304, 0));
     await adv(0.3);
     s = await state();
     assert(s.mission.stage === 3, `ledger not picked up (stage=${s.mission && s.mission.stage})`);
     await ev(() => window.__EMBER__.setHeat(0));
     const cashBefore = (await state()).player.cash;
-    await ev(() => window.__EMBER__.teleport(-395, 1702, 0));
+    await ev(() => window.__EMBER__.teleport(-56, 2362, 0));
     await adv(0.4);
     s = await state();
     assert(s.missions.completed.includes('ledger'), `not completed (stage=${s.mission && s.mission.stage}, obj=${s.mission && s.mission.objective})`);
@@ -235,11 +235,11 @@ try {
     const b1 = await ev(() => { const v = window.__EMBER__.game.missions.active.vehicles[0]; return { x: v.x, z: v.z, speedKmh: Math.round(v.speedKmh) }; });
     const boatMoved = Math.hypot(b1.x - b0.x, b1.z - b0.z);
     assert(boatMoved > 3, `boat did not move (${boatMoved.toFixed(1)} m, ${b1.speedKmh} km/h)`);
-    await ev(() => { const v = window.__EMBER__.game.missions.active.vehicles[0]; v.x = -1925; v.z = 3828; v.vx = 0; v.vz = 0; v.speed = 0; });
+    await ev(() => { const v = window.__EMBER__.game.missions.active.vehicles[0]; v.x = -4785; v.z = 6776; v.vx = 0; v.vz = 0; v.speed = 0; });
     await adv(0.4);
     s = await state();
     assert(s.mission.stage === 2, `barge not reached (stage=${s.mission && s.mission.stage})`);
-    await ev(() => { const v = window.__EMBER__.game.missions.active.vehicles[0]; v.x = -2360; v.z = 3494; v.vx = 0; v.vz = 0; v.speed = 0; });
+    await ev(() => { const v = window.__EMBER__.game.missions.active.vehicles[0]; v.x = -5220; v.z = 6446; v.vx = 0; v.vz = 0; v.speed = 0; });
     await adv(0.5);
     s = await state();
     assert(s.missions.completed.includes('undertow'), `not completed (stage=${s.mission && s.mission.stage}, x=${s.player.x}, z=${s.player.z})`);
@@ -262,7 +262,7 @@ try {
     s = await state();
     assert(s.mission.stage === 1, `pickup not entered (stage=${s.mission && s.mission.stage}, mode=${s.player.mode})`);
     const cashBefore = s.player.cash;
-    await ev(() => { const v = window.__EMBER__.game.missions.active.vehicles[0]; v.x = 3186; v.z = 2502; v.vx = 0; v.vz = 0; v.speed = 0; });
+    await ev(() => { const v = window.__EMBER__.game.missions.active.vehicles[0]; v.x = 4586; v.z = 2502; v.vx = 0; v.vz = 0; v.speed = 0; });
     await adv(0.6);
     s = await state();
     assert(s.missions.completed.includes('rustwater'), `not completed (stage=${s.mission && s.mission.stage}, x=${s.player.x}, z=${s.player.z}, obj=${s.mission && s.mission.objective})`);
@@ -276,7 +276,7 @@ try {
     await adv(0.2);
     let s = await state();
     assert(r && s.mission && s.mission.id === 'emberline', `not started (r=${r})`);
-    await ev(() => window.__EMBER__.teleport(3220, 2620, 0));
+    await ev(() => window.__EMBER__.teleport(4620, 2620, 0));
     await adv(0.6);
     s = await state();
     assert(s.mission.stage === 1, `crew not spawned (stage=${s.mission && s.mission.stage})`);
@@ -310,7 +310,7 @@ try {
     const r = await ev(() => window.__EMBER__.startMission('bounty'));
     await adv(0.2);
     // Move away from the precinct first: the bounty pays out on arrival there, so staying put would finish it instantly.
-    await ev(() => window.__EMBER__.teleport(-556, 1560, 0.4));
+    await ev(() => window.__EMBER__.teleport(-312, 2372, 0.4));
     await adv(0.3);
     let s = await state();
     assert(r && s.mission && s.mission.id === 'bounty', `not started (r=${r}, heat=${s.wanted.stars})`);
@@ -336,17 +336,17 @@ try {
   });
 
   await step('mission embercircuit: 8 checkpoints by car, best time set (+$420)', async () => {
-    await ev(() => { window.__EMBER__.setHeat(0); window.__EMBER__.teleport(-457, 2240, -Math.PI / 2); });
+    await ev(() => { window.__EMBER__.setHeat(0); window.__EMBER__.teleport(63, 2900, -Math.PI / 2); });
     await adv(0.2);
     const before = (await state()).player.cash;
-    const id = await ev(() => window.__EMBER__.spawnVehicle('sports', -457, 2242, -Math.PI / 2));
+    const id = await ev(() => window.__EMBER__.spawnVehicle('sports', 63, 2902, -Math.PI / 2));
     assert(id, 'sports car did not spawn');
     await adv(0.1);
     const r = await ev(() => window.__EMBER__.startMission('embercircuit'));
     await adv(0.1);
     await ev((vid) => { const g = window.__EMBER__.game; g.enterVehicle(g.vehicles.vehicles.find((q) => q.id === vid)); }, id);
     await adv(0.3);
-    const cps = [[-480, 2240], [-832, 2240], [-832, 1888], [-480, 1888], [-480, 2240], [-832, 2240], [-832, 1888], [-480, 1888]];
+    const cps = [[40, 2900], [-312, 2900], [-312, 2548], [40, 2548], [40, 2900], [-312, 2900], [-312, 2548], [40, 2548]];
     // Start line (checkpoint 1 of 8): place the car on it so checkpoint 1 registers first.
     await ev(([x, z]) => {
       const g = window.__EMBER__.game; const v = g.player.inVehicle;
@@ -427,7 +427,7 @@ try {
   await step('combat: melee punch and pistol hit kill peds', async () => {
     await ev(() => {
       const g = window.__EMBER__.game; window.__EMBER__.setHeat(0);
-      g.debugTeleport(2500, 2250, 0);
+      g.debugTeleport(3300, 1360, 0);
       g.player.health = 100; g.player.armor = 0;
     });
     await adv(0.3);
@@ -462,7 +462,7 @@ try {
 
     const gun = await ev(() => {
       const g = window.__EMBER__.game; const p = g.player;
-      p.x = 2500; p.z = 2250; p.vx = 0; p.vz = 0; p.heading = 0;
+      p.x = 3300; p.z = 1360; p.vx = 0; p.vz = 0; p.heading = 0;
       const t = g.peds.spawnThug(p.x, p.z + 6, { armed: false, hostile: false, maxHealth: 70, walkSpeed: 0 });
       t.state = 'idle'; t.timer = 30; t.hostile = false;
       window.__EMBER__.giveWeapon('pistol');
@@ -490,7 +490,7 @@ try {
   });
 
   await step('health, armor, medkit and wasted → hospital respawn', async () => {
-    await ev(() => { const g = window.__EMBER__.game; g.godMode = false; window.__EMBER__.setHeat(0); window.__EMBER__.teleport(-560, 1856, 0.4); });
+    await ev(() => { const g = window.__EMBER__.game; g.godMode = false; window.__EMBER__.setHeat(0); window.__EMBER__.teleport(-190, 2500, 0.4); });
     await adv(0.3);
     await ev(() => window.__EMBER__.setHealth(100, 0));
     await adv(0.05);
@@ -520,7 +520,7 @@ try {
     await ev(() => document.querySelector('.wasted-btn')?.click());
     await adv(0.5);
     s = await state();
-    const distHospital = Math.hypot(s.player.x + 1448, s.player.z - 2230);
+    const distHospital = Math.hypot(s.player.x + 312, s.player.z + 268);
     assert(s.player.alive && Math.abs(s.player.health - 70) < 0.01, `respawn wrong: alive=${s.player.alive}, health=${s.player.health}`);
     assert(s.player.cash === cashBefore - 200, `hospital fee wrong: ${cashBefore} -> ${s.player.cash}`);
     assert(distHospital < 15, `not respawned at hospital (dist=${distHospital.toFixed(1)})`);
@@ -534,7 +534,7 @@ try {
   await step('police: 4 stars → helicopter, roadblock, foot officers, busted → precinct', async () => {
     await ev(() => {
       const g = window.__EMBER__.game; g.godMode = true; window.__EMBER__.setHeat(0);
-      window.__EMBER__.teleport(-556, 1560, 0.4);
+      window.__EMBER__.teleport(-312, 2372, 0.4);
     });
     await adv(0.3);
     await ev(() => window.__EMBER__.setHeat(4));
@@ -595,15 +595,15 @@ try {
   // ---------------------------------------------------------------------------
 
   await step('vehicles: all 14 specs spawn; motorcycle and box truck drive', async () => {
-    await ev(() => { window.__EMBER__.setHeat(0); window.__EMBER__.stick(0, 0); window.__EMBER__.teleport(-560, 1856, 0.4); });
+    await ev(() => { window.__EMBER__.setHeat(0); window.__EMBER__.stick(0, 0); window.__EMBER__.teleport(-190, 2500, 0.4); });
     await adv(0.2);
     const spawned = await ev(() => {
       const specs = ['sedan', 'muscle', 'sports', 'suv', 'pickup', 'van', 'truck', 'taxi', 'police', 'policeSuv', 'ambulance', 'fire', 'moto', 'boat'];
       const g = window.__EMBER__.game; const p = g.player; const out = {};
       for (let i = 0; i < specs.length; i++) {
         const s = specs[i];
-        const x = s === 'boat' ? -2368 : p.x + 26 + (i % 5) * 5.5;
-        const z = s === 'boat' ? 3530 : p.z + 26 + Math.floor(i / 5) * 6.5;
+        const x = s === 'boat' ? -5228 : p.x + 26 + (i % 5) * 5.5;
+        const z = s === 'boat' ? 6472 : p.z + 26 + Math.floor(i / 5) * 6.5;
         const id = window.__EMBER__.spawnVehicle(s, x, z, 0);
         out[s] = id ? !!g.vehicles.vehicles.find((v) => v.id === id) : false;
       }
@@ -611,9 +611,9 @@ try {
     });
     assert(Object.values(spawned).every(Boolean), `missing vehicle spawn: ${JSON.stringify(spawned)}`);
     const driveSpec = async (spec) => {
-      await ev(() => { window.__EMBER__.stick(0, 0); window.__EMBER__.teleport(-457, 2240, -Math.PI / 2); });
+      await ev(() => { window.__EMBER__.stick(0, 0); window.__EMBER__.teleport(63, 2900, -Math.PI / 2); });
       await adv(0.2);
-      const id = await ev((sp) => window.__EMBER__.spawnVehicle(sp, -457, 2242, -Math.PI / 2), spec);
+      const id = await ev((sp) => window.__EMBER__.spawnVehicle(sp, 63, 2902, -Math.PI / 2), spec);
       await adv(0.1);
       await ev((vid) => { const g = window.__EMBER__.game; g.enterVehicle(g.vehicles.vehicles.find((q) => q.id === vid)); }, id);
       await adv(0.2);
@@ -686,10 +686,10 @@ try {
     await ev(() => window.__EMBER__.setHeat(0));
     const carId = await ev(() => {
       const g = window.__EMBER__.game;
-      const id = window.__EMBER__.spawnVehicle('sedan', -395, 1702, 0);
+      const id = window.__EMBER__.spawnVehicle('sedan', -58, 2363, 0);
       // The repair service fixes the nearest car: clear other vehicles from the garage lot so the test car is that car.
       for (const v of Array.from(g.vehicles.vehicles)) {
-        if (v.id !== id && Math.hypot(v.x + 395, v.z - 1702) < 45) g.vehicles.remove(v);
+        if (v.id !== id && Math.hypot(v.x + 58, v.z - 2363) < 45) g.vehicles.remove(v);
       }
       return id;
     });
@@ -744,7 +744,7 @@ try {
   // ---------------------------------------------------------------------------
 
   await step('random event triggers and pays out', async () => {
-    const spots = [[-560, 1856, 0.4], [-1000, 2000, 0.4], [-2000, 1700, 0.4], [-800, 2600, 0.4]];
+    const spots = [[-312, 2372, 0.4], [-136, 2548, 0.4], [-312, 2900, 0.4], [-664, 2724, 0.4]];
     await ev(() => window.__EMBER__.setHeat(0));
     // A blocking overlay (dialog, panel or WASTED/BUSTED card) stops the main update loop; clear any that leaked.
     const uiAtStart = (await state()).ui;
@@ -808,7 +808,7 @@ try {
   // ---------------------------------------------------------------------------
 
   await step('settings toggle, save, reload page, Continue restores progress', async () => {
-    await ev(() => { window.__EMBER__.setHeat(0); window.__EMBER__.teleport(-560, 1856, 0.4); });
+    await ev(() => { window.__EMBER__.setHeat(0); window.__EMBER__.teleport(-190, 2500, 0.4); });
     await adv(0.3);
     await ev(() => window.__EMBER__.openPanel('settings'));
     await page.waitForTimeout(200);

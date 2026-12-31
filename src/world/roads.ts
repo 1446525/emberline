@@ -1,6 +1,6 @@
 // Road network: city grid, highways, countryside and desert roads, the Sable Bridge,
 // lane paths, traffic signals, GPS routing and A* pathfinding for AI.
-import { BRIDGE, CITY, PINEHAVEN, RUSTWATER, WORLD } from '../config';
+import { BRIDGE, CITY, PINEHAVEN, RUSTWATER, TUNNEL, WORLD } from '../config';
 import { angleDelta, clamp } from '../core/rng';
 import { bayBridgeProjection, cityNodeExists, cityRoadHalf, cityXLine, cityZLine } from './layout';
 import { terrainHeight } from './terrain';
@@ -53,12 +53,12 @@ function ordinal(n: number): string {
 function cityHorizontalName(j: number): string {
   switch (j) {
     case 0: return 'Northern Highway';
-    case 5: return 'Northgate Avenue';
-    case 10: return 'Ember Avenue';
-    case 15: return 'Meridian Avenue';
-    case 20: return 'Harbor Avenue';
-    case 22: return 'Docklands Boulevard';
-    case 25: return 'Southline Road';
+    case 10: return 'Northgate Avenue';
+    case 20: return 'Ember Avenue';
+    case 30: return 'Meridian Avenue';
+    case 40: return 'Harbor Avenue';
+    case 45: return 'Docklands Boulevard';
+    case CITY.lines: return 'Southline Road';
     default: return `${ordinal(j)} Street`;
   }
 }
@@ -66,11 +66,11 @@ function cityHorizontalName(j: number): string {
 function cityVerticalName(i: number): string {
   switch (i) {
     case 0: return 'Westline Avenue';
-    case 5: return 'Vesper Avenue';
-    case 10: return 'Skyway Avenue';
-    case 15: return 'Halcyon Avenue';
-    case 20: return 'Marisol Avenue';
-    case 25: return 'Frontier Highway';
+    case 10: return 'Vesper Avenue';
+    case 20: return 'Skyway Avenue';
+    case 30: return 'Halcyon Avenue';
+    case 40: return 'Marisol Avenue';
+    case CITY.lines: return 'Frontier Highway';
     default: return `${ordinal(i)} Avenue`;
   }
 }
@@ -380,34 +380,40 @@ export class RoadNetwork {
     const pineNodes = this.makeGrid(PINEHAVEN.xs, PINEHAVEN.zs, PINEHAVEN.mainZ, PINEHAVEN.roadHalf, PINEHAVEN.mainHalf, 'Pinehaven');
 
     // --- 3. Highways ----------------------------------------------------------
+    const skyX = cityXLine(10);
     // Skyway Avenue continues north from the city as a 24 m highway up to the world edge.
     const skyStart = this.cityNodeId.get('10,0')!;
-    this.addPolyline([{ x: -2240, z: -400 }, { x: -2240, z: -900 }, { x: -2240, z: -4000 }], 24, 'highway', 'Skyway', {}, 50);
+    this.addPolyline([{ x: skyX, z: CITY.minZ }, { x: skyX, z: CITY.minZ - 500 }, { x: skyX, z: -WORLD.half }], 24, 'highway', 'Skyway', {}, 50);
     void skyStart;
 
-    // Frontier Highway continues north from the north-west corner of the city.
-    this.addPolyline([{ x: 400, z: -400 }, { x: 400, z: -4000 }], 28, 'highway', 'Frontier Highway', {}, 50);
+    // Frontier Highway continues north from the north-east corner of the city.
+    this.addPolyline([{ x: CITY.maxX, z: CITY.minZ }, { x: CITY.maxX, z: -WORLD.half }], 28, 'highway', 'Frontier Highway', {}, 50);
 
     // Northern Highway continues east across the whole desert.
-    this.addPolyline([{ x: 400, z: -400 }, { x: 4000, z: -400 }], 28, 'highway', 'Northern Highway', {}, 50);
+    this.addPolyline([{ x: CITY.maxX, z: CITY.minZ }, { x: WORLD.half, z: CITY.minZ }], 28, 'highway', 'Northern Highway', {}, 50);
 
-    // Ember Avenue becomes Ember Highway across the desert, passing through Rustwater.
-    this.addPolyline([{ x: 400, z: 1360 }, { x: 1600, z: 1360 }], 24, 'highway', 'Ember Highway', {}, 60);
-    this.addPolyline([{ x: 2200, z: 1360 }, { x: 3000, z: 1360 }, { x: 4000, z: 1360 }], 24, 'highway', 'Ember Highway', {}, 50);
+    const rwX0 = RUSTWATER.xs[0], rwX1 = RUSTWATER.xs[RUSTWATER.xs.length - 1];
+    const quarryX = rwX1 + 800;
+    // Ember Avenue leaves the city eastward, bends north across the desert and becomes Ember Highway into Rustwater.
+    this.addPolyline([
+      { x: CITY.maxX, z: cityZLine(20) }, { x: 2000, z: 1800 }, { x: 2600, z: 1500 }, { x: rwX0, z: RUSTWATER.mainZ },
+    ], 24, 'highway', 'Ember Highway', {}, 60);
+    this.addPolyline([{ x: rwX1, z: RUSTWATER.mainZ }, { x: quarryX, z: RUSTWATER.mainZ }, { x: WORLD.half, z: RUSTWATER.mainZ }], 24, 'highway', 'Ember Highway', {}, 50);
 
     // Quarry Road from Northern Highway down to the southern desert edge.
-    this.addPolyline([{ x: 3000, z: -400 }, { x: 3000, z: 800 }, { x: 3000, z: 1300 }, { x: 3000, z: 1360 }], 14, 'rural', 'Quarry Road', {}, 50);
-    this.addPolyline([{ x: 3000, z: 1360 }, { x: 3000, z: 2100 }, { x: 3000, z: 2500 }, { x: 3000, z: 3900 }], 14, 'rural', 'Quarry Road', {}, 50);
+    this.addPolyline([{ x: quarryX, z: CITY.minZ }, { x: quarryX, z: 800 }, { x: quarryX, z: 1300 }, { x: quarryX, z: RUSTWATER.mainZ }], 14, 'rural', 'Quarry Road', {}, 50);
+    this.addPolyline([{ x: quarryX, z: RUSTWATER.mainZ }, { x: quarryX, z: 2100 }, { x: quarryX, z: 2500 }, { x: quarryX, z: 6900 }], 14, 'rural', 'Quarry Road', {}, 50);
 
     // Access roads to the airstrip and the refinery.
-    this.addPolyline([{ x: 3000, z: 800 }, { x: 3245, z: 800 }], 9, 'rural', 'Airstrip Access Road', {}, 80);
-    this.addPolyline([{ x: 3000, z: 2500 }, { x: 3185, z: 2500 }], 9, 'rural', 'Refinery Access Road', {}, 90);
+    this.addPolyline([{ x: quarryX, z: 800 }, { x: 4645, z: 800 }], 9, 'rural', 'Airstrip Access Road', {}, 80);
+    this.addPolyline([{ x: quarryX, z: 2500 }, { x: 4585, z: 2500 }], 9, 'rural', 'Refinery Access Road', {}, 90);
 
     // Dust Cutoff links Rustwater's south-east corner with Quarry Road.
-    this.addPolyline([{ x: 2080, z: 1720 }, { x: 2380, z: 1800 }, { x: 2680, z: 1950 }, { x: 2860, z: 2050 }, { x: 3000, z: 2100 }], 8, 'rural', 'Dust Cutoff', {}, 40);
+    this.addPolyline([{ x: rwX1 - 120, z: RUSTWATER.zs[RUSTWATER.zs.length - 1] }, { x: rwX1 + 180, z: 1800 }, { x: rwX1 + 480, z: 1950 }, { x: rwX1 + 660, z: 2050 }, { x: quarryX, z: 2100 }], 8, 'rural', 'Dust Cutoff', {}, 40);
 
     // Connector between Frontier Highway and Pinehaven Main Street.
-    this.addPolyline([{ x: 400, z: -1400 }, { x: 650, z: -1400 }], 12, 'rural', 'Pinehaven Connector', {}, 80);
+    const pineX1 = PINEHAVEN.xs[PINEHAVEN.xs.length - 1];
+    this.addPolyline([{ x: CITY.maxX, z: PINEHAVEN.mainZ }, { x: pineX1, z: PINEHAVEN.mainZ }], 12, 'rural', 'Pinehaven Connector', {}, 80);
 
     // --- 4. Sable Bridge and Route 6 -----------------------------------------
     const bridgeA = this.addNode(BRIDGE.ax, BRIDGE.az);
@@ -415,15 +421,15 @@ export class RoadNetwork {
     this.addStraightEdge(bridgeA, bridgeB, BRIDGE.width, 'bridge', 'Sable Bridge', { bridge: true });
 
     this.addPolyline([
-      { x: -2240, z: -900 }, { x: -2010, z: -945 }, { x: -1760, z: -1210 }, { x: -1545, z: -1420 }, { x: BRIDGE.ax, z: BRIDGE.az },
+      { x: skyX, z: CITY.minZ - 700 }, { x: -4400, z: -2400 }, { x: -3600, z: -2520 }, { x: -2800, z: -2580 }, { x: BRIDGE.ax, z: BRIDGE.az },
     ], 12, 'rural', 'Sable Scenic Route', {}, 24);
     this.addPolyline([
-      { x: BRIDGE.bx, z: BRIDGE.bz }, { x: -110, z: -2050 }, { x: 145, z: -1740 }, { x: 400, z: -1600 }, { x: 650, z: -1400 },
+      { x: BRIDGE.bx, z: BRIDGE.bz }, { x: -110, z: -3150 }, { x: 145, z: -2840 }, { x: 400, z: -2700 }, { x: PINEHAVEN.xs[0], z: PINEHAVEN.mainZ },
     ], 12, 'rural', 'Sable Scenic Route', {}, 24);
 
     // Old Mill Road climbs to the overlook above the lake.
     this.addPolyline([
-      { x: 950, z: -1600 }, { x: 820, z: -2250 }, { x: 420, z: -2720 }, { x: -250, z: -2980 }, { x: -900, z: -3120 }, { x: -1500, z: -3200 },
+      { x: 950, z: -2700 }, { x: 820, z: -3350 }, { x: 420, z: -3820 }, { x: -250, z: -4080 }, { x: -900, z: -4220 }, { x: -1500, z: -4300 },
     ], 8, 'rural', 'Old Mill Road', {}, 30);
 
     // Mark tunnel edges along Frontier Highway.
@@ -431,7 +437,7 @@ export class RoadNetwork {
       if (e.kind === 'highway' || e.kind === 'rural') {
         const mx = (e.points[0].x + e.points[e.points.length - 1].x) / 2;
         const mz = (e.points[0].z + e.points[e.points.length - 1].z) / 2;
-        if (Math.abs(mx - 400) < 16 && mz > 2380 && mz < 2700) e.tunnel = true;
+        if (Math.abs(mx - TUNNEL.x) < 16 && mz > TUNNEL.minZ && mz < TUNNEL.maxZ) e.tunnel = true;
       }
     }
 

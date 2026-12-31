@@ -5,7 +5,7 @@ Status legend: **Done** = implemented and observed in automated QA; **Implemente
 | Requirement | Status | Where / notes |
 | --- | --- | --- |
 | Original open-world crime game, not GTA IP | Done | EMBERLINE / Port Caligo / Rhea Calloway / Vanta; all names, story, geometry, textures and audio are original and procedural |
-| 8 km × 8 km world | Done | `WORLD.size = 8000`; unit test |
+| 14 km × 14 km world | Done | `WORLD.size = 14000`; unit test |
 | City + countryside + desert | Done | regions visited in QA (`12-city`, `12-countryside`, `12-desert` screenshots); region labels and streaming observed |
 | Seamless streaming, no region loading screens, LOD | Done | `ChunkManager` streams 400 m chunks; 25 chunks loaded around the player; high/low buckets; streaming observed across teleports |
 | Roads, highways, bridges, tunnels | Done (graph) / Partial (drive-through) | 1,299-node, 1,926-edge graph; Sable Bridge and tunnel exist and are unit-tested; driving is asserted on city streets (race checkpoints, courier, truck/motorcycle runs); crossing the Sable Bridge and tunnel was not asserted |

@@ -195,6 +195,16 @@ export class PedManager {
       ped.tx = ped.x + (dx / l) * 36; ped.tz = ped.z + (dz / l) * 36; ped.hasTarget = true;
     } else if ((ped.kind === 'thug') && !ped.hostile) {
       ped.hostile = true; ped.state = 'combat';
+    } else if (ped.kind === 'npc' && !ped.dead && ped.indoor) {
+      // Interior NPCs can be fought: they stagger back from the hit and flee a short step.
+      if (ped.rig.isLying) { ped.rig.setLying(false); ped.fixedY = 700; ped.y = 700; }
+      const dx = ped.x - fromX, dz = ped.z - fromZ;
+      const l = Math.hypot(dx, dz) || 1;
+      ped.state = 'flee';
+      ped.timer = 1.6;
+      ped.tx = ped.x + (dx / l) * 2.4;
+      ped.tz = ped.z + (dz / l) * 2.4;
+      ped.hasTarget = true;
     }
     if (ped.health <= 0) {
       ped.dead = true;
@@ -209,7 +219,7 @@ export class PedManager {
     return false;
   }
 
-  update(dt: number, time: number, px: number, pz: number, playerAlive: boolean): void {
+  update(dt: number, time: number, px: number, pz: number, playerAlive: boolean, playerIndoor = false): void {
     const h = this.hooks;
     for (let i = this.peds.length - 1; i >= 0; i--) {
       const p = this.peds[i];
@@ -237,8 +247,9 @@ export class PedManager {
         continue;
       }
 
-      // Combat: hostile cops / thugs
-      if ((p.kind === 'cop' || p.kind === 'thug') && p.hostile && playerAlive && !p.indoor) {
+      // Combat: hostile cops / thugs (including indoor gang-den thugs when the player is inside)
+      const canFightPlayer = playerAlive && (p.indoor ? playerIndoor : !playerIndoor);
+      if ((p.kind === 'cop' || p.kind === 'thug') && p.hostile && canFightPlayer) {
         p.state = 'combat';
         const dist = Math.max(0.1, distP);
         const toPlayer = Math.atan2(-dpx, -dpz);
