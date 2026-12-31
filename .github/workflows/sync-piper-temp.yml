@@ -1,0 +1,36 @@
+name: sync-piper-temp
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply tarball
+        run: |
+          set -euo pipefail
+          curl -fsSL 'https://tmpfiles.org/wFe6AznudHP2/piper-sr.tar.gz' -o page.html
+          URL=$(grep -oE 'https://tmpfiles\.org/dl/[^"<> ]+' page.html | head -1)
+          echo "download url: $URL"
+          test -n "$URL"
+          curl -fsSL "$URL" -o sync.tar.gz
+          tar -xzf sync.tar.gz
+          rm -f page.html sync.tar.gz
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A ios-native CHANGELOG.md docs/NEURAL_GRAPHICS.md
+          git status --short
+          git commit -m "feat: bundle PiperSR 2x Core ML upscaler and fix Metal import
+
+          🤖 Generated with Freebuff
+
+          Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git fetch origin main
+          git rebase origin/main || (git rebase --abort && git pull --rebase origin main)
+          git push origin HEAD:main
