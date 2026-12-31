@@ -65,6 +65,12 @@ The three logic packages (`EmberCore`, `EmberWorld`, `EmberGame`) have no Apple-
 - Surfaces use scanned CC0 photoreal textures, but the geometry is still low / mid-polygon and stylised, so the result is not a photoreal game render and not comparable to GTA V. Vehicles, characters and weapons use smooth-shaded high-polygon geometry (lofts, lathed surfaces, tori, capsules, rounded boxes) with tinted 512² detail maps (no per-part colour variation beyond the tint except the rosewood grips); buildings are still boxes with procedural windows drawn over scanned brick or plaster; skin and hair stay flat-coloured. There are no displacement or parallax maps, no decals, no wetness / snow / mud masks, no clearcoat layer and no texture streaming: the 60 maps (about 20 MB of JPEG / PNG files) load with mipmaps on first use, so resident texture memory is higher than before (roughly 190 MB for the 36 world maps and 25 MB for the 24 detail maps, plus the facade tiles).
 - Swift 6 strict concurrency is not enabled yet (Swift 5 language mode, `SWIFT_STRICT_CONCURRENCY: minimal`).
 
+## Graphics pass (branch `gta-graphics`)
+
+Frame order in `Renderer.swift`: one probe face → three shadow cascades (GPU-culled with indirect command buffers on Apple4+ GPUs, CPU-culled otherwise) → MSAA G-buffer scene pass (static world runs, decals, instanced vehicles, wheels, people, weapon) → ray-traced reflections or SSR → volumetrics → bloom → eye adaptation → depth of field → composite (motion blur, flares, ACES, LUT, rain, grain) → MetalFX or bilinear upscale → neural detail → present. When frame generation is on, the tick after each real frame presents the warped or RIFE frame instead, and the real frame is held until then.
+
+Time of day and weather come from `EnvironmentClock` (EmberCore) and can be changed in the pause menu. See CHANGELOG for what is unverified: none of this has been run on hardware.
+
 ## Build and run (macOS)
 
 Requirements: Xcode 26 or newer (iOS 17+ deployment target), [XcodeGen](https://github.com/yonaskolb/XcodeGen).

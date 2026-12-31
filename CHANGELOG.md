@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-12-31 — GTA-style graphics pass (native iOS, branch `gta-graphics`)
+
+### Added
+
+- **World streaming and LOD (`StaticWorld.swift`, `CityMeshes.swift`):** the city is packed into one vertex and index buffer of chunked batches with near and far LODs (switch at 180 m), per-material runs and frustum culling; vehicles (55 m) and people (40 m) get simplified far meshes.
+- **GPU-driven culling (`GPUCulling.metal`):** a compute kernel culls the chunk records into indirect command buffers for the three shadow cascades. The main colour pass still culls on the CPU, because Metal does not allow indirect command buffers for fragment shaders that bind textures directly.
+- **Lighting:** 3-cascade shadow maps (2048² or 1024² by shadow quality), clustered local lights (street lights, headlights, tail lights, emergency beacons, muzzle flash), a camera-relative reflection-probe cube map updated one face per frame, contact shadows, parallax occlusion mapping, volumetric sun and street-light shafts.
+- **Reflections:** hardware ray-traced reflections (`RayTracing.metal`) on GPUs that support ray tracing, with screen-space reflections plus the probe as the fallback.
+- **Materials:** shading models for car paint (clear coat and flakes), skin, hair, glass, emissive and foliage; ASTC textures; vehicle dirt, damage dents, brake and beacon lights.
+- **Time of day and weather (`EmberCore/Environment.swift`):** a day/night clock and clear / overcast / rain / fog / storm weather drive the sun and moon, sky, fog, wet roads and puddles, lightning, exposure and which lights are on.
+- **Post-processing:** eye adaptation, a colour-grading LUT per time of day and weather, gameplay depth of field (distant background only), camera motion blur, lens flare and sun starburst, film grain, optional chromatic aberration and rain on the lens.
+- **Frame generation in the renderer:** RIFE frame pairs are submitted from the renderer and presented between real frames; a GPU motion-vector warp is the fallback and a new "Motion-vector warp (GPU)" method.
+- **Settings:** a World section (time of day, time speed, weather) and toggles for every post effect and rendering feature in the pause menu.
+- **Diagnostics:** `-gpuCapture` writes one frame to `Documents/Emberline-frame.gputrace`; `-disableFX a,b,…` (or `all`) switches render features off at launch.
+
+### Unchanged
+
+- The FPS cap (`maxFPS` / `preferredFramesPerSecond`) logic was left as it was.
+
+### Not verified / limits
+
+- Nothing has been run on a real iPhone: ray tracing, GPU culling, MetalFX, RIFE timing, frame rate and thermals are unmeasured. CI builds the device IPA, and the Simulator smoke test renders the city ([docs/images/native-gta-graphics.jpg](docs/images/native-gta-graphics.jpg)).
+- In the Simulator the frame rate fell from about 58 FPS to 14–25 FPS. The Simulator GPU is not representative, but the new passes cost more.
+- There is one camera-relative probe, not a probe array. The GPU-culled shadow path does not apply foliage sway. A RIFE result often arrives after its display slot, and then the warp frame is shown instead. VideoToolbox interpolation is not wired into the Metal path.
+- The RIFE models need iOS 18 (`coremlc` warning); on iOS 17 frame generation falls back to the warp.
+
 ## 2026-12-31 — on-device neural graphics engine (native iOS)
 
 ### Added
