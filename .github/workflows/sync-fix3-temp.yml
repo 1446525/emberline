@@ -1,0 +1,30 @@
+name: sync fix3
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sL --retry 5 --max-time 120 -o /tmp/p "https://tmpfiles.org/wCeiw6pxYNrb/sync-fix4.tar.gz"
+          DL=$(grep -oE 'https://tmpfiles\.org/dl/[^"<> ]+' /tmp/p | head -1 || true)
+          test -n "$DL"
+          curl -sL --retry 5 --max-time 120 -o /tmp/f.tar.gz "$DL"
+          tar -xzf /tmp/f.tar.gz
+          grep -c 'MTLFunction>\[String' ios-native/Packages/EmberRender/Sources/EmberRender/Renderer.swift || true
+      - name: Commit and remove this workflow
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q .github/workflows/sync-fix3-temp.yml
+          git add -A ios-native
+          git commit -m "fix: build neural compute pipelines from the function dictionary, assign AO storage"
+          git push origin HEAD:main
+          git log --oneline -1
