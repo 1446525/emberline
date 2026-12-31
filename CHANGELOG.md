@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-31 — ESign-compatible IPA packaging
+
+### Changed
+
+- **IPA packager (`ios-native/tools/package_ipa.py`, new; `.github/workflows/ios-native.yml`):** the `Package unsigned IPA` step no longer uses macOS `zip -qry`. The script builds the IPA with Python's `zipfile` from `Payload/`: no ZIP extra fields (macOS `zip` wrote 24-byte timestamp / owner-ID fields in every entry), no data descriptors, CRC and sizes in every local file header, Unix mode bits kept (main executable 0755), `Info.plist`, the executable and `PkgInfo` first, and a SHA-256 file. It validates the archive after writing and fails if the central directory exceeds 32 KiB, the limit reported for ESign 5.0.2. ESign had reported an unzip failure for the v0.3.0 IPA even though that archive was valid; Python `zipfile` repacking was reported to fix ESign's unzip failure on another valid unsigned IPA.
+- `docs/NATIVE_IOS.md`: layout, device workflow, verification status and limits updated.
+
+### Verified
+
+- Local repack of the v0.3.0 release IPA's `Payload/` with `package_ipa.py`: 71 entries, all 68 files with identical SHA-256 content, 0 extra-field bytes, flag bits 0, compressed sizes match, central directory 6,614 bytes, executable mode 0755, executable local-header CRC / sizes equal to the central directory, and `unzip -t` passes.
+
+### Not verified / limits
+
+- ESign was not available here: whether the repacked IPA now unzips and signs in ESign is unverified. If ESign still fails, the next suspects are the download path (file size must be 21,278,153 bytes and the SHA-256 must match) and the ESign version.
+
 ## 2026-12-30 — native photoreal textures (CC0 PBR scans, ORM pipeline)
 
 ### Added
