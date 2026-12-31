@@ -1,6 +1,7 @@
 // Structs shared with Shaders.metal. Field order and types must match the Metal
 // declarations in Emberline/Shaders/Shaders.metal byte for byte.
 import Foundation
+import Metal
 import EmberCore
 
 /// Per-frame constants: matrices, camera basis and lighting.
