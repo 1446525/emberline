@@ -22,7 +22,17 @@ final class NeuralTemporalReconstruction {
 
     // Halton(2,3) sequence for sub-pixel jitter, in pixels, centered on 0.
     private static let halton: [(Float, Float)] = {
-        func h(_ i: Int, _ b: Int) -> Float { var f = 1.0, r = 0.0, k = i; while k > 0 { f /= Float(b); r += f * Float(k % b); k /= b }; return r }
+        func h(_ i: Int, _ b: Int) -> Float {
+            var f: Float = 1.0
+            var r: Float = 0.0
+            var k = i
+            while k > 0 {
+                f /= Float(b)
+                r += f * Float(k % b)
+                k /= b
+            }
+            return r
+        }
         return (1...16).map { (h($0, 2), h($0, 3)) }
     }()
 
@@ -36,7 +46,7 @@ final class NeuralTemporalReconstruction {
             d.depthTextureFormat = .depth32Float
             d.motionTextureFormat = .rgba16Float
             d.outputTextureFormat = .bgra8Unorm
-            isMetalFXAvailable = d.supportsDevice(device)
+            isMetalFXAvailable = MTLFXTemporalScalerDescriptor.supportsDevice(device)
         }
         #endif
     }
