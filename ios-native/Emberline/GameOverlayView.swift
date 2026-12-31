@@ -582,6 +582,26 @@ private struct NeuralSettingsSection: View {
                 .font(.system(size: 11, weight: .heavy, design: .rounded)).kerning(1.5)
                 .foregroundStyle(.white.opacity(0.6))
 
+            sliderRow("Max FPS", value: Binding(
+                get: { Double(model.settings.maxFPS) },
+                set: { model.settings.maxFPS = Int($0.rounded()) }
+            ), range: Double(NeuralGraphicsSettings.minFPS)...Double(NeuralGraphicsSettings.maxAllowedFPS), format: "%.0f FPS")
+
+            HStack(spacing: 6) {
+                ForEach([60, 120, 240, 1000, 10000], id: \.self) { cap in
+                    Button {
+                        model.settings.maxFPS = cap
+                    } label: {
+                        Text(cap == 10000 ? "10K" : "\(cap)")
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .foregroundStyle(model.settings.maxFPS == cap ? Color(red: 0.08, green: 0.06, blue: 0.05) : .white)
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Capsule().fill(model.settings.maxFPS == cap ? accent : Color.white.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
             toggle("Performance overlay", $model.settings.performanceOverlay)
             toggle("Automatic quality adjustment", $model.settings.automaticQuality)
             toggle("Thermal-aware rendering", $model.settings.thermalAware)

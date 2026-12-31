@@ -20,13 +20,16 @@ final class NeuralQualityController {
     private var cooldown: CFTimeInterval = 1.2
 
     /// Returns the internal render scale for this frame given the user's requested scale.
-    func update(now: CFTimeInterval, requested: Float, dynamic: Bool, thermalAware: Bool, gpuMs: Double, cpuMs: Double, memoryMB: Double) -> Decision {
+    func update(now: CFTimeInterval, requested: Float, dynamic: Bool, thermalAware: Bool, gpuMs: Double, cpuMs: Double, memoryMB: Double, targetFPS: Int = 60, maxDisplayFPS: Int = 60) -> Decision {
         let g = gpuMs > 0 ? gpuMs : 0
         smoothedGPU = smoothedGPU == 0 ? g : smoothedGPU * 0.9 + g * 0.1
         smoothedCPU = smoothedCPU == 0 ? cpuMs : smoothedCPU * 0.9 + cpuMs * 0.1
         var target = requested
         var why = "user setting"
-        let budget = 16.9   // ms at 60 Hz
+        // Cap the budget reference to the display's hardware refresh so high/uncapped maxFPS (up to 10000)
+        // does not shrink internal resolution to 50% trying to hit a sub-millisecond budget.
+        let budgetFPS = max(30, min(targetFPS, max(60, maxDisplayFPS)))
+        let budget = (1000.0 / Double(budgetFPS)) * 1.014
         let thermal = ProcessInfo.processInfo.thermalState
         if thermalAware && (thermal == .serious || thermal == .critical) {
             target = min(target, thermal == .critical ? 0.55 : 0.65)

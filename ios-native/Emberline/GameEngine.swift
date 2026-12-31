@@ -30,6 +30,14 @@ final class GameEngine {
     private var pendingPressed: Set<PadButton> = []
     private var impactFlash: Float = 0
     private var logTimer: CFTimeInterval = 0
+    private var lastPreferredFPS = 0
+    private var simFPSFrames = 0
+    private var simFPSElapsed: CFTimeInterval = 0
+    private var simFPS = 60
+
+    func setMaxDisplayFPS(_ fps: Int) {
+        neural?.maxDisplayFPS = max(60, fps)
+    }
 
     init(device: MTLDevice, colorPixelFormat: MTLPixelFormat, sampleCount: Int) {
         let t0 = CACurrentMediaTime()
@@ -96,6 +104,12 @@ final class GameEngine {
 
     /// Called from MTKView's draw callback on the main thread.
     func draw(view: MTKView) {
+        let targetFPS = min(max(hud.neural.settings.maxFPS, NeuralGraphicsSettings.minFPS), NeuralGraphicsSettings.maxAllowedFPS)
+        if targetFPS != lastPreferredFPS {
+            lastPreferredFPS = targetFPS
+            view.preferredFramesPerSecond = targetFPS
+        }
+
         let now = CACurrentMediaTime()
         if lastTime == 0 {
             lastTime = now
@@ -136,17 +150,46 @@ final class GameEngine {
             let frameL2 = raw.l2
             let frameHeld = raw.held
             var firstStep = true
-            stepper.advance(deltaTime: Float(dt)) { step in
-                var si = GameInput()
-                si.move = frameMove
-                si.look = firstStep ? frameLook : .zero
-                si.r2 = frameR2
-                si.l2 = frameL2
-                si.held = frameHeld
-                si.pressed = self.pendingPressed
-                self.pendingPressed.removeAll()
-                firstStep = false
-                self.session.update(input: si, dt: step)
+            let ticks: Int
+            if targetFPS <= 60 {
+                ticks = stepper.advance(deltaTime: Float(dt)) { step in
+                    var si = GameInput()
+                    si.move = frameMove
+                    si.look = firstStep ? frameLook : .zero
+                    si.r2 = frameR2
+                    si.l2 = frameL2
+                    si.held = frameHeld
+                    si.pressed = self.pendingPressed
+                    self.pendingPressed.removeAll()
+                    firstStep = false
+                    self.session.update(input: si, dt: step)
+                }
+            } else if dt > 0 {
+                // Step once per rendered frame above 60 Hz (up to 10000 Hz) and substep slow frames at <= 1/60 s.
+                let count = max(1, min(stepper.maxTicksPerFrame, Int(ceil(dt / (1.0 / 60.0)))))
+                let step = Float(dt) / Float(count)
+                for _ in 0..<count {
+                    var si = GameInput()
+                    si.move = frameMove
+                    si.look = firstStep ? frameLook : .zero
+                    si.r2 = frameR2
+                    si.l2 = frameL2
+                    si.held = frameHeld
+                    si.pressed = self.pendingPressed
+                    self.pendingPressed.removeAll()
+                    firstStep = false
+                    self.session.update(input: si, dt: step)
+                }
+                ticks = count
+            } else {
+                ticks = 0
+            }
+            simFPSFrames += ticks
+            simFPSElapsed += dt
+            if simFPSElapsed >= 0.5 {
+                simFPS = Int((Double(simFPSFrames) / simFPSElapsed).rounded())
+                simFPSFrames = 0
+                simFPSElapsed = 0
             }
             hudTimer += dt
             if hudTimer >= 0.10 {
@@ -165,7 +208,7 @@ final class GameEngine {
         renderer.draw(in: view, camera: cam, time: Float(now - startTime), snapshot: snapshot)
         // Publish the real overlay snapshot to the HUD at 4 Hz (the monitor itself throttles).
         if let neural {
-            neural.noteSimulationFPS(Double(hud.fps))
+            neural.noteSimulationFPS(Double(simFPS))
             let snap = neural.overlaySnapshot
             if snap != hud.neuralOverlay { hud.neuralOverlay = snap }
         }

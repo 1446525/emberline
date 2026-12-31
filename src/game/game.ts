@@ -762,7 +762,7 @@ export class Game {
   private loop(now: number): void {
     this.raf = requestAnimationFrame(this.loop);
     const rawDt = (now - this.lastT) / 1000;
-    const dt = clamp(rawDt, 0.001, 0.05);
+    const dt = clamp(rawDt, 0.0001, 0.05);
     this.lastT = now;
     this.fpsAccum += rawDt; this.fpsFrames++;
     if (this.fpsAccum >= 0.5) { this.fps = this.fpsFrames / this.fpsAccum; this.fpsAccum = 0; this.fpsFrames = 0; }

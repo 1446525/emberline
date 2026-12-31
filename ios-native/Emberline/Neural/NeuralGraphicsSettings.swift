@@ -74,11 +74,43 @@ struct NeuralGraphicsSettings: Codable, Equatable {
     var artifactCorrection: Bool = true
 
     // Performance
+    var maxFPS: Int = 10000
     var performanceOverlay: Bool = false
     var automaticQuality: Bool = true
     var thermalAware: Bool = true
 
+    static let minFPS = 30
+    static let maxAllowedFPS = 10000
     static let defaults = NeuralGraphicsSettings()
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = NeuralGraphicsSettings.defaults
+        preset = try c.decodeIfPresent(GraphicsPreset.self, forKey: .preset) ?? d.preset
+        renderScale = try c.decodeIfPresent(Float.self, forKey: .renderScale) ?? d.renderScale
+        dynamicResolution = try c.decodeIfPresent(Bool.self, forKey: .dynamicResolution) ?? d.dynamicResolution
+        temporalUpscaling = try c.decodeIfPresent(Bool.self, forKey: .temporalUpscaling) ?? d.temporalUpscaling
+        upscaler = try c.decodeIfPresent(UpscalerChoice.self, forKey: .upscaler) ?? d.upscaler
+        neuralSuperResolution = try c.decodeIfPresent(Bool.self, forKey: .neuralSuperResolution) ?? d.neuralSuperResolution
+        neuralDetailEnhancement = try c.decodeIfPresent(Bool.self, forKey: .neuralDetailEnhancement) ?? d.neuralDetailEnhancement
+        neuralDenoising = try c.decodeIfPresent(Bool.self, forKey: .neuralDenoising) ?? d.neuralDenoising
+        rayTracing = try c.decodeIfPresent(Bool.self, forKey: .rayTracing) ?? d.rayTracing
+        reflectionQuality = try c.decodeIfPresent(Float.self, forKey: .reflectionQuality) ?? d.reflectionQuality
+        shadowQuality = try c.decodeIfPresent(Float.self, forKey: .shadowQuality) ?? d.shadowQuality
+        ambientOcclusion = try c.decodeIfPresent(Bool.self, forKey: .ambientOcclusion) ?? d.ambientOcclusion
+        frameGeneration = try c.decodeIfPresent(Bool.self, forKey: .frameGeneration) ?? d.frameGeneration
+        frameGenIntensity = try c.decodeIfPresent(Int.self, forKey: .frameGenIntensity) ?? d.frameGenIntensity
+        frameGenMethod = try c.decodeIfPresent(FrameGenMethod.self, forKey: .frameGenMethod) ?? d.frameGenMethod
+        frameGenQuality = try c.decodeIfPresent(NeuralGraphicsQuality.self, forKey: .frameGenQuality) ?? d.frameGenQuality
+        motionAwareInterpolation = try c.decodeIfPresent(Bool.self, forKey: .motionAwareInterpolation) ?? d.motionAwareInterpolation
+        artifactCorrection = try c.decodeIfPresent(Bool.self, forKey: .artifactCorrection) ?? d.artifactCorrection
+        maxFPS = try c.decodeIfPresent(Int.self, forKey: .maxFPS) ?? d.maxFPS
+        performanceOverlay = try c.decodeIfPresent(Bool.self, forKey: .performanceOverlay) ?? d.performanceOverlay
+        automaticQuality = try c.decodeIfPresent(Bool.self, forKey: .automaticQuality) ?? d.automaticQuality
+        thermalAware = try c.decodeIfPresent(Bool.self, forKey: .thermalAware) ?? d.thermalAware
+    }
 
     func clamped() -> NeuralGraphicsSettings {
         var s = self
@@ -86,6 +118,7 @@ struct NeuralGraphicsSettings: Codable, Equatable {
         s.reflectionQuality = min(max(s.reflectionQuality, 0.0), 1.0)
         s.shadowQuality = min(max(s.shadowQuality, 0.0), 1.0)
         s.frameGenIntensity = min(max(s.frameGenIntensity, 0), 100)
+        s.maxFPS = min(max(s.maxFPS, Self.minFPS), Self.maxAllowedFPS)
         return s
     }
 

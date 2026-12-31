@@ -25,7 +25,6 @@ final class GameViewController: UIViewController {
         canvas.colorPixelFormat = .bgra8Unorm_srgb
         canvas.depthStencilPixelFormat = .invalid
         canvas.sampleCount = 1
-        canvas.preferredFramesPerSecond = 120
         canvas.isPaused = false
         canvas.enableSetNeedsDisplay = false
         canvas.isMultipleTouchEnabled = true
@@ -33,6 +32,7 @@ final class GameViewController: UIViewController {
         canvas.clearColor = MTLClearColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1.0)
 
         let engine = GameEngine(device: device, colorPixelFormat: canvas.colorPixelFormat, sampleCount: 4)
+        canvas.preferredFramesPerSecond = engine.hud.neural.settings.maxFPS
         canvas.onDraw = { [weak engine] view in
             engine?.draw(view: view)
         }
@@ -54,6 +54,9 @@ final class GameViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if let maxFPS = view.window?.windowScene?.screen.maximumFramesPerSecond {
+            engine?.setMaxDisplayFPS(maxFPS)
+        }
         setNeedsStatusBarAppearanceUpdate()
     }
 
