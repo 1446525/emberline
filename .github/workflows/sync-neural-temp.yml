@@ -1,0 +1,38 @@
+name: sync neural
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply neural graphics changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          for n in sync-text sync-models; do
+            case $n in
+              sync-text) U="https://tmpfiles.org/w5e4wMEA9FQs/sync-text.tar.gz";;
+              sync-models) U="https://tmpfiles.org/w1e0wXECQon3/sync-models.tar.gz";;
+            esac
+            DL=$(curl -sL --retry 5 "$U" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -1)
+            test -n "$DL"
+            curl -sL --retry 5 -o /tmp/$n.tar.gz "$DL"
+            tar -xzf /tmp/$n.tar.gz
+          done
+          ls ios-native/Emberline/Models | head -3
+          ls ios-native/Emberline/Neural | wc -l
+      - name: Commit and remove this workflow
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q .github/workflows/sync-neural-temp.yml
+          git add -A ios-native
+          git commit -m "feat: on-device neural graphics engine (MetalFX temporal upscale, neural detail/AO, RIFE frame generation, settings and overlay)"
+          git push origin HEAD:main
+          git log --oneline -1
