@@ -595,7 +595,7 @@ public final class Renderer {
 
         var srcTexture: MTLTexture?
         #if canImport(IOSurface)
-        if let surface = CVPixelBufferGetIOSurface(pixelBuffer) {
+        if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: pw, height: ph, mipmapped: false)
             desc.usage = [.shaderRead, .shaderWrite]
             srcTexture = device.makeTexture(descriptor: desc, iosurface: surface, plane: 0)

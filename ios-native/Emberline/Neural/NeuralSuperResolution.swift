@@ -268,7 +268,7 @@ final class NeuralSuperResolution {
         let w = CVPixelBufferGetWidth(pixelBuffer), h = CVPixelBufferGetHeight(pixelBuffer)
         guard w > 0, h > 0 else { return nil }
         #if canImport(IOSurface)
-        if let surface = CVPixelBufferGetIOSurface(pixelBuffer) {
+        if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb, width: w, height: h, mipmapped: false)
             desc.usage = usage
             return device.makeTexture(descriptor: desc, iosurface: surface, plane: 0)

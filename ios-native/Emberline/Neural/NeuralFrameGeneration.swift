@@ -195,7 +195,7 @@ final class NeuralFrameGeneration {
         let w = CVPixelBufferGetWidth(pixelBuffer)
         let h = CVPixelBufferGetHeight(pixelBuffer)
         #if canImport(IOSurface)
-        if let surface = CVPixelBufferGetIOSurface(pixelBuffer) {
+        if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
             desc.usage = [.shaderWrite, .shaderRead, .renderTarget]
             return device.makeTexture(descriptor: desc, iosurface: surface, plane: 0)
