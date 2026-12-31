@@ -302,7 +302,7 @@ public final class Renderer {
 
         // 2a. Neural ambient occlusion from the previous frame's G-buffer (runs before the
         // scene pass overwrites it in this command buffer).
-        if np.useAO, let aoPipe = aoPipeline, let ao = ensureAO(width: iw, height: ih) {
+        if np.useAO, hasPrevFrame, let aoPipe = aoPipeline, let ao = ensureAO(width: iw, height: ih) {
             aoTargetStorage = ao
             aoScale = 1
             if let cenc = commandBuffer.makeComputeCommandEncoder() {
