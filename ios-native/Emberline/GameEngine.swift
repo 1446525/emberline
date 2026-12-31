@@ -97,6 +97,23 @@ final class GameEngine {
             self?.togglePause()
         }
 
+        // Diagnostics: `-disableFX motionBlur,depthOfField,...` (or `all`) turns render features off.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-disableFX"), i + 1 < args.count, let r = renderer {
+            var fx = r.settings
+            let names = Set(args[i + 1].split(separator: ",").map { String($0) })
+            let all = names.contains("all")
+            let map: [(String, WritableKeyPath<RenderSettings, Bool>)] = [
+                ("motionBlur", \.motionBlur), ("depthOfField", \.depthOfField), ("lensFlare", \.lensFlare),
+                ("filmGrain", \.filmGrain), ("chromaticAberration", \.chromaticAberration), ("colorGrading", \.colorGrading),
+                ("autoExposure", \.autoExposure), ("rainOverlay", \.rainOverlay), ("contactShadows", \.contactShadows),
+                ("parallax", \.parallax), ("probes", \.probes), ("gpuCulling", \.gpuCulling), ("volumetricLocal", \.volumetricLocal)
+            ]
+            for (name, key) in map where all || names.contains(name) { fx[keyPath: key] = false }
+            r.settings = fx
+            NSLog("EMBERLINE native: disabled render features: %@", args[i + 1])
+        }
+
         // Smoke test / automation: start straight into gameplay.
         if ProcessInfo.processInfo.arguments.contains("-autostart") {
             startGame()

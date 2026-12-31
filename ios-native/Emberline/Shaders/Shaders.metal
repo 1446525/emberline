@@ -865,7 +865,8 @@ fragment float4 ember_dof_fragment(PostOut in [[stage_in]],
     constexpr sampler s(address::clamp_to_edge, filter::linear);
     float farPlane = max(post.dof.z, 1.0);
     float z = gbufferTex.sample(s, in.uv).a * farPlane;
-    float coc = saturate((abs(z - post.dof.x) - post.dof.y) / max(post.dof.x * 1.5, 1.0));
+    // Gameplay DOF: only the distant background softens (GTA-style), never the play space.
+    float coc = saturate((z - post.dof.x - post.dof.y) / 900.0) * 0.6;
     float2 texel = 1.0 / float2(sceneTex.get_width(), sceneTex.get_height());
     float radius = coc * 9.0;
     float3 sum = sceneTex.sample(s, in.uv).rgb;
@@ -876,7 +877,7 @@ fragment float4 ember_dof_fragment(PostOut in [[stage_in]],
     for (int i = 0; i < 12; i++) {
         float2 o = rot * kDisk12[i] * radius * texel;
         float zs = gbufferTex.sample(s, in.uv + o).a * farPlane;
-        float cs = saturate((abs(zs - post.dof.x) - post.dof.y) / max(post.dof.x * 1.5, 1.0));
+        float cs = saturate((zs - post.dof.x - post.dof.y) / 900.0) * 0.6;
         // Sharp foreground must not bleed into a blurred background.
         float w = zs < z ? cs : 1.0;
         sum += sceneTex.sample(s, in.uv + o).rgb * w;
@@ -933,7 +934,7 @@ fragment float4 ember_bloom_composite(PostOut in [[stage_in]],
     float3 extra = reflTex.sample(s, uv).rgb + volTex.sample(s, uv).rgb;
     if (post.effects.y > 0.0) {
         float4 d = dofTex.sample(s, uv);
-        scene = mix(scene, d.rgb, saturate(d.a * 1.6) * post.effects.y);
+        scene = mix(scene, d.rgb, saturate(d.a) * post.effects.y);
     }
     scene += extra;
     float3 bloom = bloomTex.sample(s, uv).rgb;

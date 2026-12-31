@@ -1650,12 +1650,12 @@ public final class Renderer {
 
     private func makePost(frame: FrameUniforms, env: EnvironmentState, camera: CameraState, aspect: Float, time: Float) -> PostUniforms {
         var p = PostUniforms()
-        p.params = SIMD4<Float>(1.05 * powf(2, env.exposureBias), 0.85, 0, 0)
-        p.params2 = SIMD4<Float>(1.0, 0.6, aspect, 0.28)
+        p.params = SIMD4<Float>(1.05 * powf(2, env.exposureBias), 0.4, 0, 0)
+        p.params2 = SIMD4<Float>(1.8, 0.6, aspect, 0.28)
         p.effects = SIMD4<Float>(settings.motionBlur ? 0.5 : 0, settings.depthOfField ? 1 : 0, settings.lensFlare ? 1 : 0, settings.filmGrain ? 1 : 0)
         p.effects2 = SIMD4<Float>(settings.chromaticAberration ? 1 : 0, settings.colorGrading ? 1 : 0, time, settings.autoExposure ? 0.6 : 0)
         let focus = EmberCore.length(camera.target - camera.eye)
-        p.dof = SIMD4<Float>(max(focus, 2), 30, Renderer.farPlane, settings.rainOverlay ? env.rain : 0)
+        p.dof = SIMD4<Float>(max(focus, 2), 140, Renderer.farPlane, settings.rainOverlay ? env.rain : 0)
         // Sun position on screen for flares.
         let s = env.sunDirection
         let sp = Vec4(camera.eye.x + s.x * 1000, camera.eye.y + s.y * 1000, camera.eye.z + s.z * 1000, 1)
