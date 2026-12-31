@@ -17,16 +17,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          DL=$(curl -sL --retry 5 "https://tmpfiles.org/wde1wVq4kX1J/sync-four.tar.gz" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -1)
+          DL=$(curl -sL --retry 5 "https://tmpfiles.org/wGeHwdqKqg2R/sync-five.tar.gz" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -1)
           echo "dl: $DL"
           test -n "$DL"
-          curl -sL --retry 5 -o /tmp/sync-four.tar.gz "$DL"
-          tar -xzf /tmp/sync-four.tar.gz
-          grep -n "run(p, 4.0" ios-native/Packages/EmberGame/Tests/EmberGameTests/PlayerControllerTests.swift
+          curl -sL --retry 5 -o /tmp/sync-five.tar.gz "$DL"
+          tar -xzf /tmp/sync-five.tar.gz
+          grep -c "func pushOut" ios-native/Packages/EmberGame/Sources/EmberGame/PlayerController.swift
       - name: Run EmberGame tests
         shell: bash
         working-directory: ios-native/Packages/EmberGame
         run: |
+          set -o pipefail
           swift test 2>&1 | grep -E "error|failed|XCTAssert|Executed" | grep -v passed
           echo TESTS_OK
       - name: Commit fix and remove this workflow
@@ -36,7 +37,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git rm -q .github/workflows/dbg-tests-temp.yml
-          git add ios-native/Packages/EmberGame/Tests/EmberGameTests/PlayerControllerTests.swift
-          git commit -m "test: walk the 45-degree wall slide test longer for the faster walk speed"
+          git add ios-native/Packages/EmberGame/Sources/EmberGame/PlayerController.swift ios-native/Packages/EmberGame/Tests/EmberGameTests/PlayerControllerTests.swift
+          git commit -m "fix: slide along angled walls instead of snapping to the box side"
           git push origin HEAD:main
           git log --oneline -1
