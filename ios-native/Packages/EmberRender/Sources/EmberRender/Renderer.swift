@@ -31,7 +31,7 @@ private struct ViewFrustum {
         let c0 = vp.c0, c1 = vp.c1, c2 = vp.c2, c3 = vp.c3
         func normalizePlane(_ v: SIMD4<Float>) -> SIMD4<Float> {
             let n = SIMD3<Float>(v.x, v.y, v.z)
-            let len = max(length(n), 1e-6)
+            let len = max(EmberCore.length(n), 1e-6)
             return SIMD4<Float>(v.x / len, v.y / len, v.z / len, v.w / len)
         }
         planes = [
@@ -371,14 +371,14 @@ public final class Renderer {
             let spec = VehicleCatalog.all[((v.specIndex % vehicleCount) + vehicleCount) % vehicleCount]
             let radius = max(spec.length, spec.width) * 0.62 + 0.8
             if !frustum.intersects(center: center, radius: radius) { continue }
-            vehicles.append((v.specIndex, v.model, v.paint, v.brakeLights, v.emergency, v.flash, distance(center, camEye)))
+            vehicles.append((v.specIndex, v.model, v.paint, v.brakeLights, v.emergency, v.flash, EmberCore.distance(center, camEye)))
         }
         var characters: [(bodyIndex: Int, root: Mat4, parts: [PartDraw], distance: Float)] = []
         characters.reserveCapacity(snapshot.characters.count)
         for c in snapshot.characters {
             let center = Vec3(c.root.c3.x, c.root.c3.y + 0.9, c.root.c3.z)
             if !frustum.intersects(center: center, radius: 1.7) { continue }
-            characters.append((c.bodyIndex, c.root, c.parts, distance(center, camEye)))
+            characters.append((c.bodyIndex, c.root, c.parts, EmberCore.distance(center, camEye)))
         }
 
         // 2a. Neural ambient occlusion from the previous frame's G-buffer (runs before the
@@ -570,13 +570,13 @@ public final class Renderer {
         let camFwd = EmberCore.normalize(camera.target - camera.eye)
         var motionAmount: Float = 0
         if let pe = prevCameraEye, let pf = prevCameraForward {
-            let moved = distance(camera.eye, pe)
-            let turned = Float(acos(Double(clamp(dot(camFwd, pf), -1, 1))))
+            let moved = EmberCore.distance(camera.eye, pe)
+            let turned = Float(acos(Double(clamp(EmberCore.dot(camFwd, pf), -1, 1))))
             motionAmount = min(0.6, moved * 0.14 + turned * 0.55)
         }
         prevCameraEye = camera.eye
         prevCameraForward = camFwd
-        let focusDistance = max(2, min(120, distance(camera.eye, camera.target)))
+        let focusDistance = max(2, min(120, EmberCore.distance(camera.eye, camera.target)))
         post.params = SIMD4<Float>(1.05 + 0.22 * nightFactor, 0.85, 0, 0)
         post.params2 = SIMD4<Float>(1.0, 0.6, aspect, 0.28)
         post.params3 = SIMD4<Float>(focusDistance, 0.26, motionAmount, 0.035)
