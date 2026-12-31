@@ -28,7 +28,7 @@ final class NeuralRenderingEngine {
     private var lastSettings: NeuralGraphicsSettings
     private var cachedDecision: NeuralFrameDecision?
     private var lastDecisionKey = ""
-    private var frameGenConfigured = false
+    private var configuredFrameGenRequest = ""
     /// Frame state shared with the renderer hooks (see NeuralRenderHook.swift).
     var lastPresentedDecision: NeuralFrameDecision?
     var lastSimFPS: Double = 60
@@ -58,23 +58,37 @@ final class NeuralRenderingEngine {
     }
 
     func configureFrameGeneration() {
-        let s = settingsModel.settings
-        let want = s.frameGeneration && s.frameGenIntensity > 0 && s.frameGenMethod != .off
-        if !want {
-            frameGen.configure(method: .off, intensity: 0)
-            capabilities.videoToolboxInterpolation = frameGen.activeBackend == .videoToolbox
-            return
-        }
-        // Configure off the main thread so model loading never stalls a frame.
         scheduleFrameGenConfigure()
+    }
+
+    func scheduleFrameGenConfigure() {
+        guard !frameGenConfiguring else { return }
+        let s = settingsModel.settings
+        let method = s.frameGeneration && s.frameGenIntensity > 0 ? s.frameGenMethod : .off
+        let intensity = method == .off ? 0 : min(max(s.frameGenIntensity, 0), 100)
+        let request = "\(method.rawValue):\(intensity)"
+        guard request != configuredFrameGenRequest else { return }
+        frameGenConfiguring = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let result = self.frameGen.configure(method: method, intensity: intensity)
+            DispatchQueue.main.async {
+                self.frameGenConfiguring = false
+                self.configuredFrameGenRequest = request
+                self.capabilities.videoToolboxInterpolation = result.backend == .videoToolbox
+                self.capabilities.rifeStatus = result.statusText
+                self.capabilities.rifeModelCount = self.frameGen.availableModelSizes.count
+                self.settingsModel.capabilities = self.capabilities
+                if self.requiresFrameGenReconfigure { self.scheduleFrameGenConfigure() }
+            }
+        }
     }
 
     var requiresFrameGenReconfigure: Bool {
         let s = settingsModel.settings
-        let want = s.frameGeneration && s.frameGenIntensity > 0 && s.frameGenMethod != .off
-        if want != (frameGen.activeBackend != .none) { return true }
-        if s.frameGenMethod == .off && frameGen.activeBackend != .none { return true }
-        return false
+        let method = s.frameGeneration && s.frameGenIntensity > 0 ? s.frameGenMethod : .off
+        let intensity = method == .off ? 0 : min(max(s.frameGenIntensity, 0), 100)
+        return "\(method.rawValue):\(intensity)" != configuredFrameGenRequest
     }
 
     /// The pipeline decision for the next frame. Recomputed when settings change.
