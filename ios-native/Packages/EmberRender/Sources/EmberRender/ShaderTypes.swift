@@ -1,6 +1,7 @@
 // Structs shared with Shaders.metal. Field order and types must match the Metal
 // declarations in Emberline/Shaders/Shaders.metal byte for byte.
 import Foundation
+import Metal
 import EmberCore
 
 /// Per-frame constants: matrices, camera basis and lighting.
@@ -117,6 +118,8 @@ public struct NeuralRenderParams {
     public var useRayTracing: Bool = false
     public var jitter: SIMD2<Float> = .zero
     public var useFrameGen: Bool = false
+    /// True when the app's bundled Core ML super-resolution model owns the upscale stage.
+    public var useNeuralSR: Bool = false
     public init() {}
 }
 
@@ -127,10 +130,21 @@ public protocol NeuralRenderHooks: AnyObject {
     func neuralParams(drawableWidth: Int, drawableHeight: Int) -> NeuralRenderParams
     /// Optional hook: captures the finished rendered frame into the frame generation pipeline.
     func neuralCaptureFrame(commandBuffer: MTLCommandBuffer, texture: MTLTexture)
+    /// Optional hooks for the bundled Core ML super-resolution model. The renderer draws the
+    /// internal frame into the capture texture the engine provides, and samples the newest
+    /// finished model output in its output stage.
+    func neuralSRCaptureTarget(contentWidth: Int, contentHeight: Int) -> MTLTexture?
+    func neuralSRSubmitCapture(commandBuffer: MTLCommandBuffer)
+    func neuralSRPresentTexture() -> MTLTexture?
+    func neuralSRContentRegion() -> SIMD4<Float>
     /// Reports the real metrics of the frame that was just committed.
     func neuralFramePresented(internalWidth: Int, internalHeight: Int, outputWidth: Int, outputHeight: Int, viewProjection: Mat4, useMetalFX: Bool, gpuSeconds: Double)
 }
 
 extension NeuralRenderHooks {
     public func neuralCaptureFrame(commandBuffer: MTLCommandBuffer, texture: MTLTexture) {}
+    public func neuralSRCaptureTarget(contentWidth: Int, contentHeight: Int) -> MTLTexture? { nil }
+    public func neuralSRSubmitCapture(commandBuffer: MTLCommandBuffer) {}
+    public func neuralSRPresentTexture() -> MTLTexture? { nil }
+    public func neuralSRContentRegion() -> SIMD4<Float> { SIMD4<Float>(0, 0, 1, 1) }
 }

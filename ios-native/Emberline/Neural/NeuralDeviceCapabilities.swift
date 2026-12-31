@@ -91,7 +91,7 @@ enum NeuralModelLocator {
         ]
         for c in candidates {
             guard let dir = c, let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
-            if names.contains(where: { $0.hasPrefix("rife_") && ($0.hasSuffix(".mlpackage") || $0.hasSuffix(".mlmodelc")) }) { return dir }
+            if names.contains(where: { ($0.hasPrefix("rife_") || $0.hasPrefix("pipersr_")) && ($0.hasSuffix(".mlpackage") || $0.hasSuffix(".mlmodelc")) }) { return dir }
         }
         return nil
     }

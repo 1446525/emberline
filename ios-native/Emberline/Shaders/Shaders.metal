@@ -578,6 +578,30 @@ fragment float4 ember_neural_present_fragment(PostOut in [[stage_in]],
     return float4(sceneTex.sample(s, in.uv).rgb, 1.0);
 }
 
+// Neural super-resolution model I/O. The model input texture is sRGB BGRA8; the capture pass
+// places the internal LDR image inside the model's fixed input size (letterbox, black bars).
+// `region` = (u0, v0, widthUV, heightUV) of the valid content inside the target texture.
+fragment float4 ember_neural_sr_capture_fragment(PostOut in [[stage_in]],
+                                                 texture2d<float> src [[texture(0)]],
+                                                 constant float4 &region [[buffer(0)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float2 local = (in.uv - region.xy) / max(region.zw, float2(1e-6));
+    if (local.x < 0.0 || local.x > 1.0 || local.y < 0.0 || local.y > 1.0) {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    return float4(src.sample(s, local).rgb, 1.0);
+}
+
+// Presents the latest 2x model output (sRGB texture) into the linear output texture, cropping
+// the letterbox bars. `region` = (u0, v0, widthUV, heightUV) of the valid content.
+fragment float4 ember_neural_sr_present_fragment(PostOut in [[stage_in]],
+                                                 texture2d<float> src [[texture(0)]],
+                                                 constant float4 &region [[buffer(0)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float2 uv = region.xy + in.uv * region.zw;
+    return float4(src.sample(s, uv).rgb, 1.0);
+}
+
 // ===== Neural graphics passes =====
 
 // Motion-vector estimator: reconstructs the screen-space motion of each internal-resolution

@@ -34,7 +34,26 @@ extension NeuralRenderingEngine: NeuralRenderHooks {
         p.detailAmount = decision.detailAmount
         p.useAO = decision.ambientOcclusion
         p.useFrameGen = decision.useFrameGen
+        p.useNeuralSR = decision.useNeuralSR
         return p
+    }
+
+    // MARK: - Core ML super-resolution hooks
+
+    func neuralSRCaptureTarget(contentWidth: Int, contentHeight: Int) -> MTLTexture? {
+        superResolution.captureTarget(contentWidth: contentWidth, contentHeight: contentHeight)
+    }
+
+    func neuralSRSubmitCapture(commandBuffer: MTLCommandBuffer) {
+        superResolution.submitCapture(commandBuffer: commandBuffer)
+    }
+
+    func neuralSRPresentTexture() -> MTLTexture? {
+        superResolution.presentTexture()
+    }
+
+    func neuralSRContentRegion() -> SIMD4<Float> {
+        superResolution.presentRegion()
     }
 
     /// Renderer hook: capture the finished frame for Core ML frame interpolation.

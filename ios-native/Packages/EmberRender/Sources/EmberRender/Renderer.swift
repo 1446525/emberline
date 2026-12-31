@@ -60,6 +60,8 @@ public final class Renderer {
     // Output stage targets (full drawable size).
     private var compositePipelineLDR: MTLRenderPipelineState?
     private var presentPipeline: MTLRenderPipelineState?
+    private var neuralSRCapturePipeline: MTLRenderPipelineState?
+    private var neuralSRPresentPipeline: MTLRenderPipelineState?
     private var prevViewProjection: Mat4 = .identity
     private var hasPrevFrame = false
     private var jitterX: Float = 0
@@ -100,6 +102,7 @@ public final class Renderer {
         let names = ["ember_scene_vertex", "ember_scene_fragment", "ember_sky_vertex", "ember_sky_fragment",
                      "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite",
                      "ember_ssr_fragment", "ember_volumetric_fragment", "ember_neural_present_fragment",
+                     "ember_neural_sr_capture_fragment", "ember_neural_sr_present_fragment",
                      "ember_neural_motion", "ember_neural_detail", "ember_neural_ao"]
         var functions: [String: MTLFunction] = [:]
         for name in names {
@@ -182,6 +185,12 @@ public final class Renderer {
         self.volumetricPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_volumetric_fragment", pixelFormat: hdrFormat))
         if functions["ember_present_fragment"] != nil {
             self.presentPipeline = try? device.makeRenderPipelineState(descriptor: postDescriptor("ember_present_fragment", pixelFormat: colorPixelFormat))
+        }
+        if functions["ember_neural_sr_capture_fragment"] != nil {
+            self.neuralSRCapturePipeline = try? device.makeRenderPipelineState(descriptor: postDescriptor("ember_neural_sr_capture_fragment", pixelFormat: .bgra8Unorm_srgb))
+        }
+        if functions["ember_neural_sr_present_fragment"] != nil {
+            self.neuralSRPresentPipeline = try? device.makeRenderPipelineState(descriptor: postDescriptor("ember_neural_sr_present_fragment", pixelFormat: Self.neuralColorFormat))
         }
 
         guard let sceneDepth = Renderer.makeDepthState(device, compare: .less, write: true),
@@ -518,6 +527,11 @@ public final class Renderer {
                 cenc.endEncoding()
             }
             neuralOutputStage(commandBuffer: commandBuffer, np: np, ldr: ldr, final: final, depth: depth, gbuffer: gbuffer)
+            if np.useNeuralSR, let captureTarget = neuralHooks?.neuralSRCaptureTarget(contentWidth: iw, contentHeight: ih),
+               let capturePipe = neuralSRCapturePipeline {
+                encodeNeuralSRCapture(commandBuffer: commandBuffer, source: ldr, target: captureTarget, pipeline: capturePipe)
+                neuralHooks?.neuralSRSubmitCapture(commandBuffer: commandBuffer)
+            }
             if np.useFrameGen {
                 neuralHooks?.neuralCaptureFrame(commandBuffer: commandBuffer, texture: final)
             }
@@ -638,13 +652,29 @@ public final class Renderer {
         return true
     }
 
-    /// MetalFX temporal upscale (or resample fallback) into `final`, then the detail pass.
+    /// Core ML super-resolution result, MetalFX temporal upscale, or resample fallback into
+    /// `final`, then the detail pass.
     private func neuralOutputStage(commandBuffer: MTLCommandBuffer, np: NeuralRenderParams, ldr: MTLTexture, final: MTLTexture, depth: MTLTexture, gbuffer: MTLTexture) {
+        var usedSRModel = false
+        if np.useNeuralSR, let srTexture = neuralHooks?.neuralSRPresentTexture(), let srPipe = neuralSRPresentPipeline {
+            let region = neuralHooks?.neuralSRContentRegion() ?? SIMD4<Float>(0, 0, 1, 1)
+            if let enc = postEncoder(commandBuffer, target: final, label: "NeuralSRPresent") {
+                enc.setRenderPipelineState(srPipe)
+                enc.setFragmentTexture(srTexture, index: 0)
+                var r = region
+                enc.setFragmentBytes(&r, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+                usedSRModel = true
+            }
+        }
         var motionTex: MTLTexture?
-        if np.useMetalFX && hasPrevFrame {
+        if !usedSRModel && np.useMetalFX && hasPrevFrame {
             motionTex = encodeMotion(commandBuffer: commandBuffer, depth: depth, invVP: lastFrameInvVP, prevVP: lastFramePrevVP)
         }
-        if np.useMetalFX, let m = motionTex, encodeMetalFX(commandBuffer: commandBuffer, input: ldr, depth: depth, motion: m, output: final) {
+        if usedSRModel {
+            // The Core ML super-resolution model produced the frame.
+        } else if np.useMetalFX, let m = motionTex, encodeMetalFX(commandBuffer: commandBuffer, input: ldr, depth: depth, motion: m, output: final) {
             // MetalFX wrote `final`.
         } else {
             encodeBilinear(commandBuffer: commandBuffer, from: ldr, to: final)
@@ -653,6 +683,28 @@ public final class Renderer {
             computePass(commandBuffer: commandBuffer, pipeline: detailPipe, input: final, output: scratch, label: "NeuralDetail", params: SIMD4<Float>(np.detailAmount, 0, 0, 0), width: final.width, height: final.height)
             blitCopy(commandBuffer: commandBuffer, from: scratch, to: final)
         }
+    }
+
+    /// Draws the internal LDR frame into the model's fixed input texture (sRGB BGRA8). The
+    /// content is centred and the uncovered bars are written as black.
+    private func encodeNeuralSRCapture(commandBuffer: MTLCommandBuffer, source: MTLTexture, target: MTLTexture, pipeline: MTLRenderPipelineState) {
+        let tw = max(target.width, 1), th = max(target.height, 1)
+        let sw = max(source.width, 1), sh = max(source.height, 1)
+        let ox = Float(max(tw - sw, 0)) * 0.5
+        let oy = Float(max(th - sh, 0)) * 0.5
+        let region = SIMD4<Float>(ox / Float(tw), oy / Float(th), Float(min(sw, tw)) / Float(tw), Float(min(sh, th)) / Float(th))
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        enc.label = "NeuralSRCapture"
+        enc.setRenderPipelineState(pipeline)
+        enc.setFragmentTexture(source, index: 0)
+        var r = region
+        enc.setFragmentBytes(&r, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
     }
 
     private func computePass(commandBuffer: MTLCommandBuffer, pipeline: MTLComputePipelineState, input: MTLTexture, output: MTLTexture, label: String, params: SIMD4<Float>, width: Int, height: Int) {

@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-31 — PiperSR 2× Core ML upscaler (native iOS, v0.6.0)
+
+### Added
+
+- **AI super-resolution model (`ios-native/Emberline/Models/pipersr_2x.mlpackage`, `Neural/NeuralSuperResolution.swift`):** the app bundles PiperSR-2x (ModelPiper, CC BY 4.0, licence and attribution in `PiperSR-LICENSE.txt`), a 453K-parameter convolutional super-resolution network for the Apple Neural Engine (≈928 KB, Core ML spec 6). It accepts 640×360, 854×480 and 1280×720 (and transposed portrait) and outputs exactly 2× resolution. `NeuralSuperResolution` runs it with `computeUnits = .cpuAndNeuralEngine` on a background queue, converts between IOSurface BGRA8 textures and NCHW RGB float32 tensors, keeps a ring of output buffers, and measures the real inference time.
+- **Renderer model I/O (`Renderer.swift`, `Shaders.metal`, `ShaderTypes.swift`):** new `ember_neural_sr_capture_fragment` / `ember_neural_sr_present_fragment` shaders and `neuralSRCaptureTarget` / `neuralSRSubmitCapture` / `neuralSRPresentTexture` / `neuralSRContentRegion` hooks. The renderer draws the internal LDR frame at the model input size (aspect-fitted, letterboxed sRGB capture), samples the newest finished model output into the linear output texture (cropping the bars), then runs the detail pass. While no model frame is ready it falls back to MetalFX/bilinear + detail.
+- **Settings (`NeuralGraphicsSettings.swift`, `GameOverlayView.swift`):** the Upscaler menu now offers "PiperSR 2× (AI, Core ML)", and it is the default for new installs and for every preset. Existing saved settings migrate to it once (`settingsRevision` 2); MetalFX Temporal stays selectable. Presets choose the PiperSR input tier (Performance 640×360, Balanced 854×480, Quality/Maximum 1280×720); with automatic quality on, the tier drops one step when smoothed inference exceeds 39.6 ms. The performance overlay shows "PiperSR 2× (Core ML)" and the measured neural ms.
+- **Capabilities / model list (`NeuralDeviceCapabilities.swift`, `NeuralModelManager.swift`):** bundled-model discovery and the capability report include the PiperSR model and its status.
+
+### Fixed
+
+- **Build on `main`:** `ShaderTypes.swift` now imports Metal, fixing `cannot find type 'MTLCommandBuffer' in scope` introduced by the frame-presentation merge.
+- **Version:** set to 0.6.0 (build 3).
+
+### Not verified / limits
+
+- No iPhone 16e was available: PiperSR inference latency, frame rate, image quality, thermals and memory were not measured on hardware. The model author's M2 Max ANE numbers are 22.5 ms (640×360), 32.7 ms (854×480) and 71.6 ms (1280×720); the A18 is expected to be slower, so the 1280×720 tier is likely below 30 fps and automatic quality lowers tiers above ≈40 ms.
+- The PiperSR frame is asynchronous (about one inference of latency; the last result repeats while the next inference runs). The Simulator build disables the Core ML model because it has no Neural Engine.
+- `docs/NEURAL_GRAPHICS.md` was updated; the device build and core tests are reported under Verified below.
+
 ## 2026-12-31 — neural output and preset fixes (native iOS)
 
 ### Fixed

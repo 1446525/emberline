@@ -546,7 +546,7 @@ private struct NeuralSettingsSection: View {
             toggle("Temporal upscaling", $model.settings.temporalUpscaling)
 
             picker("Upscaler", selection: $model.settings.upscaler, options: UpscalerChoice.allCases, title: { $0.title })
-            toggle("Neural super-resolution (detail)", $model.settings.neuralDetailEnhancement)
+            toggle("Neural detail enhancement (post-sharpen)", $model.settings.neuralDetailEnhancement)
             toggle("Neural denoising", $model.settings.neuralDenoising)
             toggle("Ray tracing (hardware, hybrid)", $model.settings.rayTracing)
 
@@ -631,6 +631,7 @@ private struct NeuralSettingsSection: View {
         lines.append("Device: \(c.deviceName) · GPU cores: \(c.gpuCores)")
         lines.append("Ray tracing: \(c.supportsRayTracing ? "supported" : "unsupported (SSR fallback)")")
         lines.append("MetalFX temporal: \(c.metalFXTemporal ? "supported" : "unavailable (bilinear fallback)")")
+        lines.append("AI super-resolution: \(c.srStatus)")
         lines.append("Frame generation: \(c.rifeStatus)")
         if let modelInfo = c.notes.last { lines.append(modelInfo) }
         return lines.joined(separator: "\n")
