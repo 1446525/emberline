@@ -325,7 +325,7 @@ public final class Renderer {
             loggedFirstFrame = true
             NSLog("EMBERLINE native: first draw call size=%.0fx%.0f", view.drawableSize.width, view.drawableSize.height)
         }
-        let drawable: MTLDrawable? = deferPresentation ? nil : view.currentDrawable
+        let drawable: CAMetalDrawable? = deferPresentation ? nil : view.currentDrawable
         if !deferPresentation && drawable == nil { return nil }
         guard let commandBuffer = queue.makeCommandBuffer() else { return nil }
 
@@ -473,7 +473,7 @@ public final class Renderer {
 
         guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: scenePass) else {
             commandBuffer.commit()
-            return
+            return nil
         }
         enc.label = "Scene"
         enc.setCullMode(.none)
