@@ -187,7 +187,8 @@ final class NeuralFrameGeneration {
             return Result(backend: .rife, statusText: statusText)
         }
         let cfg = MLModelConfiguration()
-        cfg.computeUnits = .all
+        // Keep inference off the GPU so frame generation does not compete with rendering.
+        cfg.computeUnits = .cpuAndNeuralEngine
         do {
             let model = try MLModel(contentsOf: pick.url, configuration: cfg)
             adopt(model, url: pick.url, fallback: (pick.w, pick.h))

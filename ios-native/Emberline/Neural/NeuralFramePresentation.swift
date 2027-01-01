@@ -454,16 +454,31 @@ extension NeuralRenderingEngine {
         if !frameGen.isPending { failedTokens.insert(token) }
     }
 
-    /// GameEngine: call before encoding an off-screen frame so its token starts clean.
-    func beginDeferredRender() {
+    /// GameEngine: call before encoding an off-screen frame so its token starts clean. Returns
+    /// the id the render's GPU-completion callback and queue entry use to pair up.
+    @discardableResult
+    func beginDeferredRender() -> Int {
         lastRenderToken = 0
+        nextDeferredRenderID &+= 1
+        lastDeferredRenderID = nextDeferredRenderID
+        return lastDeferredRenderID
+    }
+
+    /// GPU completion callback (main thread): the frame's texture is complete and safe to read
+    /// on the presentation queue.
+    func markDeferredRenderComplete(_ renderID: Int) {
+        if let idx = frameQueue.firstIndex(where: { $0.renderID == renderID }) {
+            frameQueue[idx].ready = true
+            frameQueue[idx].readyAt = CACurrentMediaTime()
+        }
     }
 
     /// GameEngine: records the off-screen frame that was just encoded (in render order).
-    func enqueueDeferredFrame(_ texture: MTLTexture) {
+    func enqueueDeferredFrame(_ texture: MTLTexture, renderID: Int) {
         let token = lastRenderToken
         lastRenderToken = 0
         frameQueue.append(NeuralDeferredFrame(texture: texture, token: token, interpShown: false,
+                                              ready: false, readyAt: 0, renderID: renderID,
                                               queuedAt: CACurrentMediaTime()))
         if frameQueue.count > 2 {
             // Should not happen (the engine only renders when there is room); keep the newest.
@@ -514,9 +529,11 @@ extension NeuralRenderingEngine {
 
     /// One display tick of the frame-generation presenter. Presents at most one frame, strictly in
     /// order: for each rendered frame in `frameQueue`, its interpolated frame (when one is ready)
-    /// is shown first, then the real frame. The GPU keeps rendering the next frame into the other
-    /// output slot while frames are being presented, so frame generation does not lower the render
-    /// rate. If an interpolation is not ready in time it is dropped and the real frame is shown.
+    /// is shown first, then the real frame. Frames are presented on the presentation queue (so a
+    /// copy is never stuck behind an off-screen render) and only once their GPU render completed;
+    /// the renderer keeps producing the next frame into its other output slot in the meantime.
+    /// If an interpolation is not ready within a single display tick it is dropped and the real
+    /// frame is shown, so frame generation never lowers the frame rate.
     func frameGenTick(in view: MTKView, now: CFTimeInterval, renderer: Renderer) -> NeuralFrameTick {
         let s = settingsModel.settings
         let active = s.frameGeneration && s.frameGenIntensity > 0 && frameGen.activeBackend != .none &&
@@ -527,8 +544,9 @@ extension NeuralRenderingEngine {
             frameGen.discardGeneratedFrame()
             framePresentation.discardPendingGeneration()
             if !frameQueue.isEmpty {
+                guard frameQueue[0].ready else { return .done }
                 let head = frameQueue.removeFirst()
-                if !renderer.present(texture: head.texture, in: view) {
+                if !framePresentation.present(texture: head.texture, in: view) {
                     frameQueue.insert(head, at: 0)
                 }
                 return .done
@@ -553,19 +571,22 @@ extension NeuralRenderingEngine {
                         dropInterpolated(token: token)
                         frameQueue[0].token = 0
                     case .notReady:
-                        let timeout = max(0.15, min(0.4, displayInterval * 18.0))
-                        if now - frameQueue[0].queuedAt > timeout {
+                        // Give the interpolator at most one display tick after the real frame's
+                        // render completed; then show the real frame without waiting further.
+                        let grace = max(0.008, min(0.02, displayInterval * 1.25))
+                        if frameQueue[0].ready && now - frameQueue[0].readyAt > grace {
                             dropInterpolated(token: token)
                             frameQueue[0].token = 0
                         }
                     }
                 }
             }
-            // 2. Real frame once no interpolation is waiting on it anymore.
+            // 2. Real frame once no interpolation is waiting on it anymore and its GPU render is
+            //    complete. Presented on the presentation queue (never blocked by renders).
             if !presented, !frameQueue.isEmpty {
                 let head = frameQueue[0]
-                if head.token == 0 || head.interpShown {
-                    if renderer.present(texture: head.texture, in: view) {
+                if (head.token == 0 || head.interpShown), head.ready {
+                    if framePresentation.present(texture: head.texture, in: view) {
                         frameQueue.removeFirst()
                         presented = true
                     }
@@ -574,7 +595,8 @@ extension NeuralRenderingEngine {
         }
 
         // 3. Keep the GPU busy: render the next frame off-screen while there is room (2 frames
-        //    ahead at most, each using its own output texture slot).
+        //    ahead at most; the renderer cycles 3 output slots so a presented texture is never
+        //    overwritten before its copy has been shown).
         if frameQueue.count < 2 {
             return .renderDeferred
         }

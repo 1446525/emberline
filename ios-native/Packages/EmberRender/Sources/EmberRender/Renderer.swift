@@ -320,7 +320,8 @@ public final class Renderer {
     // MARK: - Frame
 
     @discardableResult
-    public func draw(in view: MTKView, camera: CameraState, time: Float, snapshot: SessionSnapshot, deferPresentation: Bool = false) -> MTLTexture? {
+    public func draw(in view: MTKView, camera: CameraState, time: Float, snapshot: SessionSnapshot,
+                     deferPresentation: Bool = false, onGPUComplete: (() -> Void)? = nil) -> MTLTexture? {
         if !loggedFirstFrame {
             loggedFirstFrame = true
             NSLog("EMBERLINE native: first draw call size=%.0fx%.0f", view.drawableSize.width, view.drawableSize.height)
@@ -675,13 +676,14 @@ public final class Renderer {
                 self.lastGPUSeconds = gpu
                 self.neuralHooks?.neuralFramePresented(internalWidth: iw, internalHeight: ih, outputWidth: outW, outputHeight: outH,
                                                        viewProjection: frame.viewProjection, useMetalFX: useMTLFX, gpuSeconds: gpu)
+                onGPUComplete?()
             }
         }
         prevViewProjection = frame.viewProjection
         hasPrevFrame = true
         if let drawable { commandBuffer.present(drawable) }
         commandBuffer.commit()
-        if deferPresentation { deferredSlot ^= 1 }
+        if deferPresentation { deferredSlot = (deferredSlot + 1) % 3 }
         return presentedTexture
     }
 
@@ -759,8 +761,8 @@ public final class Renderer {
 
     private var outputTargetWidth = 0
     private var outputTargetHeight = 0
-    private var ldrIntermediates: [MTLTexture?] = [nil, nil]
-    private var ldrFinals: [MTLTexture?] = [nil, nil]
+    private var ldrIntermediates: [MTLTexture?] = [nil, nil, nil]
+    private var ldrFinals: [MTLTexture?] = [nil, nil, nil]
     private var deferredSlot = 0
     private var ldrScratch: MTLTexture?
     private var aoTargetStorage: MTLTexture?
@@ -831,14 +833,14 @@ public final class Renderer {
     }
 
     private func ensureLDR(width: Int, height: Int, slot: Int) -> MTLTexture? {
-        let s = slot & 1
+        let s = ((slot % 3) + 3) % 3
         if let l = ldrIntermediates[s], l.width == width, l.height == height { return l }
         ldrIntermediates[s] = makeTexture("LDREdge\(s)", format: drawableFormat, width: width, height: height, usage: [.renderTarget, .shaderRead])
         return ldrIntermediates[s]
     }
 
     private func ensureFinal(width: Int, height: Int, slot: Int) -> MTLTexture? {
-        let s = slot & 1
+        let s = ((slot % 3) + 3) % 3
         if let f = ldrFinals[s], f.width == width, f.height == height { return f }
         ldrFinals[s] = makeTexture("NeuralFinal\(s)", format: drawableFormat, width: width, height: height, usage: [.shaderRead, .shaderWrite])
         return ldrFinals[s]

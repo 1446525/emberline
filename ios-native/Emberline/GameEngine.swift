@@ -179,12 +179,16 @@ final class GameEngine {
             }
         }
         if drawFrame {
-            if deferPresentation { neural?.beginDeferredRender() }
-            let frameTexture = renderer.draw(in: view, camera: cam, time: Float(now - startTime),
-                                             snapshot: session.snapshot(cameraEye: cam.eye),
-                                             deferPresentation: deferPresentation)
-            if deferPresentation, let frameTexture {
-                neural?.enqueueDeferredFrame(frameTexture)
+            if deferPresentation, let neural {
+                let renderID = neural.beginDeferredRender()
+                let fresh = renderer.draw(in: view, camera: cam, time: Float(now - startTime),
+                                          snapshot: session.snapshot(cameraEye: cam.eye),
+                                          deferPresentation: true,
+                                          onGPUComplete: { [weak neural] in neural?.markDeferredRenderComplete(renderID) })
+                if let fresh { neural.enqueueDeferredFrame(fresh, renderID: renderID) }
+            } else {
+                renderer.draw(in: view, camera: cam, time: Float(now - startTime),
+                              snapshot: session.snapshot(cameraEye: cam.eye))
             }
         }
         // Publish the real overlay snapshot to the HUD at 4 Hz (the monitor itself throttles).

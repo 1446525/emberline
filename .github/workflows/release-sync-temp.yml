@@ -1,4 +1,4 @@
-name: Release v0.7.2 (sync main + native IPA)
+name: Release v0.7.3 (sync main + native IPA)
 
 on:
   push:
@@ -37,7 +37,7 @@ jobs:
           git log --oneline -1
 
   device:
-    name: Build unsigned native IPA and publish release v0.7.2
+    name: Build unsigned native IPA and publish release v0.7.3
     needs: sync-main
     runs-on: macos-15
     timeout-minutes: 45
@@ -80,24 +80,25 @@ jobs:
       - name: Upload unsigned native IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Emberline-native-unsigned-ipa-v0.7.2
+          name: Emberline-native-unsigned-ipa-v0.7.3
           path: |
             ios-native/Emberline-native-unsigned.ipa
             ios-native/Emberline-native-unsigned.ipa.sha256
             ios-native/build-device.log
           if-no-files-found: error
           retention-days: 30
-      - name: Publish release v0.7.2
+      - name: Publish release v0.7.3
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.7.2
-          name: EMBERLINE Native v0.7.2 — unsigned iOS build (milestone 2)
+          tag_name: v0.7.3
+          name: EMBERLINE Native v0.7.3 — unsigned iOS build (milestone 2)
           body: |
             Unsigned iPhone build of EMBERLINE Native (Swift + Metal + SwiftUI) from `main` commit `${{ steps.head.outputs.sha }}`.
 
-            Fixes since v0.7.1:
-            - Frame generation now renders ahead: the renderer keeps two off-screen output frames and the GPU renders the next frame while earlier frames are being presented, so turning frame generation on no longer lowers the frame rate.
-            - Frames present strictly in order with per-frame interpolation tokens: an interpolated frame is shown only just before its own real frame; stale or late interpolated frames are dropped instead of shown out of order, removing the remaining flash.
+            Fixes since v0.7.2:
+            - Presented frames are now copied to the drawable on the presentation queue and only once their GPU render has completed, so a real frame is never stuck behind an off-screen render (the v0.7.2 queue ordering that made frame generation feel slower).
+            - Interpolated frames get at most one display tick of grace after their real frame is ready; if RIFE is not finished by then the real frame is shown immediately, so frame generation cannot lower the frame rate.
+            - RIFE inference runs on CPU + Neural Engine (`cpuAndNeuralEngine`) instead of competing with the GPU renderer, and the renderer cycles three output slots so a presented frame cannot be overwritten early.
 
             **This IPA is not code-signed.** It does not install on an iPhone as-is. Re-sign it with your own Apple developer certificate and provisioning profile first — see `docs/SIGNING.md`.
 
