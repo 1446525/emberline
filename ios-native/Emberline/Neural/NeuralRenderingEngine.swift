@@ -38,17 +38,14 @@ final class NeuralRenderingEngine {
     /// Last two captured rendered frames (at RIFE model resolution), used to submit adjacent pairs.
     var recentCaptures: [CVPixelBuffer] = []
     var lastCaptureTime: CFTimeInterval = 0
-    /// Frame-generation pacing (see NeuralFramePresentation.swift): when the cadence policy asks
-    /// for an interpolated frame after a rendered one, the next 3D render is held until that
-    /// frame is presented, so it lands in order between the two frames it was computed from.
-    var awaitingGeneration = false
-    var awaitingToken = 0
-    var awaitingSince: CFTimeInterval = 0
-    /// How long the current wait phase (GPU finish, then inference) may hold the next render.
-    var awaitingTimeout: CFTimeInterval = 0.15
-    /// Rendered frame held back so any interpolated frame for it can be presented first, in order
-    /// (N-1 → interpolated → N). Owned by the renderer's target until presented and replaced.
-    var deferredFrame: MTLTexture?
+    /// Frame-generation pipeline (see NeuralFramePresentation.swift): rendered frames wait here in
+    /// order (max 2), each with the token of the interpolated frame that should be shown before it.
+    /// The GPU keeps rendering the next frame into the other output slot while the queue drains.
+    var frameQueue: [NeuralDeferredFrame] = []
+    /// Token requested by the render just encoded (0 = no interpolated frame for it).
+    var lastRenderToken = 0
+    /// Tokens whose pair could not be submitted (first frame, RIFE busy): show the real frame.
+    var failedTokens: Set<Int> = []
     var nextGenerationToken = 0
     var lastDisplayTick: CFTimeInterval = 0
     var displayInterval: CFTimeInterval = 1.0 / 60.0
@@ -97,9 +94,9 @@ final class NeuralRenderingEngine {
                 self.frameGenConfiguring = false
                 self.configuredFrameGenRequest = request
                 self.recentCaptures.removeAll()
-                self.awaitingGeneration = false
-                self.awaitingToken = 0
-                self.deferredFrame = nil
+                self.frameQueue.removeAll()
+                self.lastRenderToken = 0
+                self.failedTokens.removeAll()
                 self.frameGen.discardGeneratedFrame()
                 self.framePresentation.discardPendingGeneration()
                 self.framePresentation.resetGenerationState()
@@ -213,6 +210,15 @@ final class NeuralRenderingEngine {
             rayTracing: d?.useRayTracing ?? false
         )
     }
+}
+
+/// A rendered frame waiting to be presented, plus the token of the interpolated frame that
+/// should be shown just before it.
+struct NeuralDeferredFrame {
+    var texture: MTLTexture
+    var token: Int
+    var interpShown: Bool
+    var queuedAt: CFTimeInterval
 }
 
 struct NeuralFrameDecision {
