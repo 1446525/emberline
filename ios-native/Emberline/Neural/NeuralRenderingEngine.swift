@@ -46,6 +46,9 @@ final class NeuralRenderingEngine {
     var awaitingSince: CFTimeInterval = 0
     /// How long the current wait phase (GPU finish, then inference) may hold the next render.
     var awaitingTimeout: CFTimeInterval = 0.15
+    /// Rendered frame held back so any interpolated frame for it can be presented first, in order
+    /// (N-1 → interpolated → N). Owned by the renderer's target until presented and replaced.
+    var deferredFrame: MTLTexture?
     var nextGenerationToken = 0
     var lastDisplayTick: CFTimeInterval = 0
     var displayInterval: CFTimeInterval = 1.0 / 60.0
@@ -95,6 +98,8 @@ final class NeuralRenderingEngine {
                 self.configuredFrameGenRequest = request
                 self.recentCaptures.removeAll()
                 self.awaitingGeneration = false
+                self.awaitingToken = 0
+                self.deferredFrame = nil
                 self.frameGen.discardGeneratedFrame()
                 self.framePresentation.discardPendingGeneration()
                 self.framePresentation.resetGenerationState()
