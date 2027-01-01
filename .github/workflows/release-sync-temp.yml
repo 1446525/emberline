@@ -1,4 +1,4 @@
-name: Release v0.7.1 (sync main + native IPA)
+name: Release v0.7.2 (sync main + native IPA)
 
 on:
   push:
@@ -37,7 +37,7 @@ jobs:
           git log --oneline -1
 
   device:
-    name: Build unsigned native IPA and publish release v0.7.1
+    name: Build unsigned native IPA and publish release v0.7.2
     needs: sync-main
     runs-on: macos-15
     timeout-minutes: 45
@@ -80,25 +80,24 @@ jobs:
       - name: Upload unsigned native IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Emberline-native-unsigned-ipa-v0.7.1
+          name: Emberline-native-unsigned-ipa-v0.7.2
           path: |
             ios-native/Emberline-native-unsigned.ipa
             ios-native/Emberline-native-unsigned.ipa.sha256
             ios-native/build-device.log
           if-no-files-found: error
           retention-days: 30
-      - name: Publish release v0.7.1
+      - name: Publish release v0.7.2
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.7.1
-          name: EMBERLINE Native v0.7.1 — unsigned iOS build (milestone 2)
+          tag_name: v0.7.2
+          name: EMBERLINE Native v0.7.2 — unsigned iOS build (milestone 2)
           body: |
             Unsigned iPhone build of EMBERLINE Native (Swift + Metal + SwiftUI) from `main` commit `${{ steps.head.outputs.sha }}`.
 
-            Fixes since v0.7.0:
-            - The 3D view fills the whole screen again: the renderer now loads its neural compute kernels (detail, motion, AO), so the 720p internal frame is properly upscaled into the 1080p drawable instead of being copied unscaled into the top-left corner, and every copy falls back to a scaled full-screen pass.
-            - Frame generation no longer flashes: a rendered frame is held off-screen until the interpolated frame between the previous and current rendered frames has been shown, so frames play in order (interpolated, then real) instead of jumping back and forth.
-            - Motion vectors now use the correct pixel-space sign for MetalFX temporal upscaling and frame interpolation.
+            Fixes since v0.7.1:
+            - Frame generation now renders ahead: the renderer keeps two off-screen output frames and the GPU renders the next frame while earlier frames are being presented, so turning frame generation on no longer lowers the frame rate.
+            - Frames present strictly in order with per-frame interpolation tokens: an interpolated frame is shown only just before its own real frame; stale or late interpolated frames are dropped instead of shown out of order, removing the remaining flash.
 
             **This IPA is not code-signed.** It does not install on an iPhone as-is. Re-sign it with your own Apple developer certificate and provisioning profile first — see `docs/SIGNING.md`.
 

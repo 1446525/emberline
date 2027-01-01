@@ -614,7 +614,10 @@ public final class Renderer {
 
         // 6. Composite. The final image always goes into an LDR texture first (then is copied
         // into the drawable), so the frame-generation hook can sample exactly what is displayed.
-        guard let ldr = ensureLDR(width: iw, height: ih), let compLDR = compositePipelineLDR else {
+        // Off-screen (deferred) frames alternate between two LDR/final slots so the next frame can
+        // render while an earlier one is still waiting to be presented.
+        let slot = deferPresentation ? deferredSlot : 0
+        guard let ldr = ensureLDR(width: iw, height: ih, slot: slot), let compLDR = compositePipelineLDR else {
             commandBuffer.commit()
             return nil
         }
@@ -641,7 +644,7 @@ public final class Renderer {
             motionTex = encodeMotion(commandBuffer: commandBuffer, depth: neuralDepth, invVP: invCurrentVP, prevVP: prevVP)
         }
         let presentedTexture: MTLTexture
-        if useNeural, let final = ensureFinal(width: outW, height: outH) {
+        if useNeural, let final = ensureFinal(width: outW, height: outH, slot: slot) {
             neuralOutputStage(commandBuffer: commandBuffer, np: np, ldr: ldr, final: final,
                               depth: neuralDepth, gbuffer: gbuffer, motion: motionTex)
             presentedTexture = final
@@ -678,6 +681,7 @@ public final class Renderer {
         hasPrevFrame = true
         if let drawable { commandBuffer.present(drawable) }
         commandBuffer.commit()
+        if deferPresentation { deferredSlot ^= 1 }
         return presentedTexture
     }
 
@@ -755,8 +759,9 @@ public final class Renderer {
 
     private var outputTargetWidth = 0
     private var outputTargetHeight = 0
-    private var ldrIntermediate: MTLTexture?
-    private var ldrFinal: MTLTexture?
+    private var ldrIntermediates: [MTLTexture?] = [nil, nil]
+    private var ldrFinals: [MTLTexture?] = [nil, nil]
+    private var deferredSlot = 0
     private var ldrScratch: MTLTexture?
     private var aoTargetStorage: MTLTexture?
     private var aoPipeline: MTLComputePipelineState?
@@ -825,16 +830,18 @@ public final class Renderer {
         return t
     }
 
-    private func ensureLDR(width: Int, height: Int) -> MTLTexture? {
-        if let l = ldrIntermediate, l.width == width, l.height == height { return l }
-        ldrIntermediate = makeTexture("LDREdge", format: drawableFormat, width: width, height: height, usage: [.renderTarget, .shaderRead])
-        return ldrIntermediate
+    private func ensureLDR(width: Int, height: Int, slot: Int) -> MTLTexture? {
+        let s = slot & 1
+        if let l = ldrIntermediates[s], l.width == width, l.height == height { return l }
+        ldrIntermediates[s] = makeTexture("LDREdge\(s)", format: drawableFormat, width: width, height: height, usage: [.renderTarget, .shaderRead])
+        return ldrIntermediates[s]
     }
 
-    private func ensureFinal(width: Int, height: Int) -> MTLTexture? {
-        if let f = ldrFinal, f.width == width, f.height == height { return f }
-        ldrFinal = makeTexture("NeuralFinal", format: drawableFormat, width: width, height: height, usage: [.shaderRead, .shaderWrite])
-        return ldrFinal
+    private func ensureFinal(width: Int, height: Int, slot: Int) -> MTLTexture? {
+        let s = slot & 1
+        if let f = ldrFinals[s], f.width == width, f.height == height { return f }
+        ldrFinals[s] = makeTexture("NeuralFinal\(s)", format: drawableFormat, width: width, height: height, usage: [.shaderRead, .shaderWrite])
+        return ldrFinals[s]
     }
 
     private func ensureScratch(width: Int, height: Int) -> MTLTexture? {

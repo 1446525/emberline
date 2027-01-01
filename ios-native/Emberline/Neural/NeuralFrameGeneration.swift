@@ -51,9 +51,7 @@ final class NeuralFrameGeneration {
     private var nextOutputs: [MLMultiArray] = []
     private var renderQueue = DispatchQueue(label: "emberline.frameGen", qos: .userInitiated)
     private var pending = false
-    private(set) var lastGenerated: CVPixelBuffer?
-    private var lastGeneratedTime: CFTimeInterval = 0
-    private var lastGeneratedToken: Int = 0
+    private var generatedFrames: [(buffer: CVPixelBuffer, token: Int, time: CFTimeInterval)] = []
     private var outputPool: [CVPixelBuffer] = []
 
     init(device: MTLDevice, modelURLs: [URL]) {
@@ -258,9 +256,11 @@ final class NeuralFrameGeneration {
             }
             DispatchQueue.main.async {
                 if let r = result {
-                    self.lastGenerated = r
-                    self.lastGeneratedTime = CACurrentMediaTime()
-                    self.lastGeneratedToken = token
+                    self.generatedFrames.removeAll { $0.token == token }
+                    self.generatedFrames.append((r, token, CACurrentMediaTime()))
+                    if self.generatedFrames.count > 4 {
+                        self.generatedFrames.removeFirst(self.generatedFrames.count - 4)
+                    }
                     self.generatedCount += 1
                     self.generatedTotal += 1
                 }
@@ -271,21 +271,29 @@ final class NeuralFrameGeneration {
 
     /// Main thread: returns the generated frame for `token` while it is still fresh enough to be
     /// shown between the two rendered frames it was interpolated from, without consuming it.
-    func peekGeneratedFrame(token: Int, maxAge: CFTimeInterval = 0.25) -> CVPixelBuffer? {
-        guard let f = lastGenerated, lastGeneratedToken == token else { return nil }
-        if CACurrentMediaTime() - lastGeneratedTime > maxAge { return nil }
-        return f
+    func peekGeneratedFrame(token: Int, maxAge: CFTimeInterval = 0.35) -> CVPixelBuffer? {
+        guard let idx = generatedFrames.firstIndex(where: { $0.token == token }) else { return nil }
+        let f = generatedFrames[idx]
+        if CACurrentMediaTime() - f.time > maxAge {
+            generatedFrames.remove(at: idx)
+            return nil
+        }
+        return f.buffer
     }
 
     /// Main thread: clears the generated frame once it has been presented.
     func consumeGeneratedFrame(token: Int) {
-        guard lastGeneratedToken == token else { return }
-        lastGenerated = nil
+        generatedFrames.removeAll { $0.token == token }
     }
 
     /// Main thread: drops any generated frame that is no longer going to be presented.
     func discardGeneratedFrame() {
-        lastGenerated = nil
+        generatedFrames.removeAll()
+    }
+
+    /// Main thread: drops the generated frame for one token.
+    func discardGeneratedFrame(token: Int) {
+        generatedFrames.removeAll { $0.token == token }
     }
 
     /// Main thread: called when a generated frame was presented to the screen.

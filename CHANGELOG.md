@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-31 — frame-generation render-ahead queue (native iOS, v0.7.2)
+
+### Fixed
+
+- **Frame-generation stutter and remaining flash (`Renderer.swift`, `GameEngine.swift`, `NeuralFramePresentation.swift`, `NeuralFrameGeneration.swift`, `NeuralRenderingEngine.swift`):** v0.7.1 held the next 3D render until the interpolated frame was ready and the held real frame had been presented, leaving the GPU idle during RIFE inference and presenting generated frames only one tick apart from the real frame. The renderer now double-buffers its LDR/final output slots and exposes an off-screen draw path; the engine keeps a queue of up to two rendered frames and renders the next frame while earlier frames are presented, so the GPU stays continuously busy.
+- **Per-frame interpolation tokens:** each rendered frame carries its own token (RIFE results and MetalFX outputs are queued by token rather than a single "latest" slot). Presentation shows the interpolated frame only immediately before its own real frame, strictly in order; interpolated frames that are late or cannot be paired are dropped instead of shown out of order, removing the remaining back-and-forth flash and the frame-rate drop with frame generation on.
+
+### Not verified
+
+- No iPhone was available in this pass; the changes were compiled by the v0.7.2 GitHub Actions device build and checked by reading the code. Presented frame rate, RIFE latency and how smooth the output looks on a real device remain unmeasured.
+
 ## 2026-12-31 — full-screen upscale and frame-generation pacing fix (native iOS, v0.7.1)
 
 ### Fixed
