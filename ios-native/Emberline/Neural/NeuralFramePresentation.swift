@@ -197,9 +197,11 @@ final class NeuralFramePresentation {
         guard let motion = inputs.motion,
               inputs.depth.width > 0, inputs.depth.height > 0,
               inputs.color.width > 0, inputs.color.height > 0 else { return false }
+        let outputW = inputs.width > 0 ? inputs.width : inputs.color.width
+        let outputH = inputs.height > 0 ? inputs.height : inputs.color.height
         let config = InterpConfig(
-            inputWidth: inputs.depth.width, inputHeight: inputs.depth.height,
-            outputWidth: inputs.color.width, outputHeight: inputs.color.height,
+            inputWidth: inputs.color.width, inputHeight: inputs.color.height,
+            outputWidth: outputW, outputHeight: outputH,
             colorFormat: inputs.color.pixelFormat,
             depthFormat: inputs.depth.pixelFormat,
             motionFormat: motion.pixelFormat)
@@ -219,7 +221,7 @@ final class NeuralFramePresentation {
         let previous = colorTextures[colorSlot ^ 1]
         guard let blit = commandBuffer.makeBlitCommandEncoder() else { return false }
         blit.copy(from: inputs.color, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                  sourceSize: MTLSize(width: inputs.color.width, height: inputs.color.height, depth: 1),
+                  sourceSize: MTLSize(width: min(inputs.color.width, current.width), height: min(inputs.color.height, current.height), depth: 1),
                   to: current, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
         blit.endEncoding()
 
@@ -311,10 +313,10 @@ final class NeuralFramePresentation {
         let outputUsage = MTLTextureUsage(rawValue: interp.outputTextureUsage.rawValue |
             MTLTextureUsage.shaderRead.rawValue | MTLTextureUsage.shaderWrite.rawValue)
 
-        func makeTexture(_ label: String, _ usage: MTLTextureUsage) -> MTLTexture? {
+        func makeTexture(_ label: String, _ usage: MTLTextureUsage, width: Int, height: Int) -> MTLTexture? {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: config.colorFormat,
-                                                             width: config.outputWidth,
-                                                             height: config.outputHeight,
+                                                             width: width,
+                                                             height: height,
                                                              mipmapped: false)
             d.usage = usage
             d.storageMode = .private
@@ -322,11 +324,11 @@ final class NeuralFramePresentation {
             t?.label = label
             return t
         }
-        guard let h0 = makeTexture("FrameGenColor0", colorUsage),
-              let h1 = makeTexture("FrameGenColor1", colorUsage),
-              let o0 = makeTexture("FrameGenOut0", outputUsage),
-              let o1 = makeTexture("FrameGenOut1", outputUsage),
-              let o2 = makeTexture("FrameGenOut2", outputUsage) else { return false }
+        guard let h0 = makeTexture("FrameGenColor0", colorUsage, width: config.inputWidth, height: config.inputHeight),
+              let h1 = makeTexture("FrameGenColor1", colorUsage, width: config.inputWidth, height: config.inputHeight),
+              let o0 = makeTexture("FrameGenOut0", outputUsage, width: config.outputWidth, height: config.outputHeight),
+              let o1 = makeTexture("FrameGenOut1", outputUsage, width: config.outputWidth, height: config.outputHeight),
+              let o2 = makeTexture("FrameGenOut2", outputUsage, width: config.outputWidth, height: config.outputHeight) else { return false }
         interpolator = interp as AnyObject
         interpConfig = config
         colorTextures = [h0, h1]
@@ -339,6 +341,18 @@ final class NeuralFramePresentation {
         return true
     }
     #endif
+}
+
+/// GameEngine display tick action for frame generation.
+enum NeuralFrameTick {
+    /// Render the next frame and present it directly (frame generation inactive, nothing held).
+    case renderPresented
+    /// Render the next frame off-screen and hold it as the deferred real frame; if it asked
+    /// for an interpolated frame, that is presented first on a later tick, then the real one.
+    case renderDeferred
+    /// A frame was presented this tick (interpolated or held-back real), or we are waiting on
+    /// the interpolator: do not render this tick.
+    case done
 }
 
 extension NeuralRenderingEngine {
@@ -358,6 +372,7 @@ extension NeuralRenderingEngine {
         guard enabled else {
             if frameGen.activeBackend == .rife { recentCaptures.removeAll() }
             awaitingGeneration = false
+            awaitingToken = 0
             return
         }
         let intensity = min(max(s.frameGenIntensity, 0), 100)
@@ -377,6 +392,9 @@ extension NeuralRenderingEngine {
                     // The interpolated frame is written on this command buffer, so waiting for it is
                     // waiting for this frame's own GPU work plus a small margin.
                     awaitingTimeout = 0.25
+                } else {
+                    awaitingGeneration = false
+                    awaitingToken = 0
                 }
             }
             #endif
@@ -386,6 +404,7 @@ extension NeuralRenderingEngine {
                   framePresentation.encodeCapture(source: inputs.color, target: capture.texture, commandBuffer: commandBuffer) else {
                 recentCaptures.removeAll()
                 awaitingGeneration = false
+                awaitingToken = 0
                 return
             }
             var token = 0
@@ -397,6 +416,9 @@ extension NeuralRenderingEngine {
                 awaitingSince = CACurrentMediaTime()
                 // Wait for the GPU to finish this frame's capture before RIFE inference starts.
                 awaitingTimeout = 0.2
+            } else {
+                awaitingGeneration = false
+                awaitingToken = 0
             }
             let buffer = capture.buffer
             let cvRef = capture.cvTexture
@@ -407,6 +429,8 @@ extension NeuralRenderingEngine {
                 }
             }
         default:
+            awaitingGeneration = false
+            awaitingToken = 0
             break
         }
     }
@@ -435,60 +459,95 @@ extension NeuralRenderingEngine {
         let previous = recentCaptures[recentCaptures.count - 2]
         let current = recentCaptures[recentCaptures.count - 1]
         let intensity = min(max(s.frameGenIntensity, 0), 100)
-        // Inference wait: a couple of display ticks, short enough that a slow model never
-        // stalls the screen for long.
+        // Inference wait: a few display ticks, short enough that a slow model never stalls the
+        // screen for long, long enough for the fast model to finish.
         awaitingSince = now
-        awaitingTimeout = max(0.05, min(displayInterval * 4.0, 0.12))
+        awaitingTimeout = max(0.08, min(displayInterval * 10.0, 0.25))
         frameGen.submit(previous: previous, current: current, intensity: intensity, token: token)
     }
 
-    /// GameEngine display tick: if the awaited generated frame is ready, present it into `view`
-    /// and return true (the caller then skips rendering a 3D frame for this tick).
-    func presentGeneratedFrameIfReady(in view: MTKView) -> Bool {
+    /// One display tick of the frame-generation presenter. Presents at most one frame and keeps
+    /// rendered frames in order: a rendered frame N is held back while the interpolated frame
+    /// between the previous rendered frame and N is produced; the interpolated frame is shown
+    /// first, then N. This prevents the picture from jumping back to an older in-between frame
+    /// (which read as rapid flashing).
+    func frameGenTick(in view: MTKView, now: CFTimeInterval, renderer: Renderer) -> NeuralFrameTick {
         let s = settingsModel.settings
-        guard s.frameGeneration, s.frameGenIntensity > 0, frameGen.activeBackend != .none,
-              !frameGenConfiguring, awaitingGeneration else { return false }
-        switch frameGen.activeBackend {
-        case .metalFX:
-            #if os(iOS) && !targetEnvironment(simulator) && compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                guard let generated = framePresentation.takeReadyMetalFXTexture(token: awaitingToken, maxAge: 0.35) else { return false }
-                guard framePresentation.present(texture: generated, in: view) else { return false }
-                frameGen.noteGeneratedFrameDisplayed()
-                awaitingGeneration = false
-                return true
+        let active = s.frameGeneration && s.frameGenIntensity > 0 && frameGen.activeBackend != .none &&
+            !frameGenConfiguring && !requiresFrameGenReconfigure
+        if !active {
+            awaitingGeneration = false
+            awaitingToken = 0
+            frameGen.discardGeneratedFrame()
+            framePresentation.discardPendingGeneration()
+            if let deferred = deferredFrame {
+                if renderer.present(texture: deferred, in: view) { deferredFrame = nil }
+                return .done
             }
-            return false
-            #else
-            return false
-            #endif
-        case .rife:
-            guard let generated = frameGen.peekGeneratedFrame(token: awaitingToken, maxAge: 0.35) else { return false }
-            guard framePresentation.present(pixelBuffer: generated, in: view) else { return false }
-            frameGen.consumeGeneratedFrame(token: awaitingToken)
-            frameGen.noteGeneratedFrameDisplayed()
-            awaitingGeneration = false
-            return true
-        default:
-            return false
+            return .renderPresented
         }
-    }
+        guard let deferred = deferredFrame else { return .renderDeferred }
 
-    /// GameEngine display tick: true while the renderer should hold off on rendering the next 3D
-    /// frame so the generated frame for the last pair can be presented in order. Bounded by a
-    /// short timeout so a slow GPU or inference never stalls the display.
-    func shouldHoldRender(now: CFTimeInterval) -> Bool {
-        guard awaitingGeneration else { return false }
-        if now - awaitingSince > awaitingTimeout {
-            awaitingGeneration = false
-            return false
+        if awaitingGeneration {
+            switch frameGen.activeBackend {
+            case .metalFX:
+                #if os(iOS) && !targetEnvironment(simulator) && compiler(>=6.2)
+                if #available(iOS 26.0, *) {
+                    if let generated = framePresentation.takeReadyMetalFXTexture(token: awaitingToken, maxAge: 0.35) {
+                        if framePresentation.present(texture: generated, in: view) {
+                            frameGen.noteGeneratedFrameDisplayed()
+                            awaitingGeneration = false
+                            awaitingToken = 0
+                            return .done
+                        }
+                        // Ready but no drawable this tick: drop it and show the real frame.
+                        awaitingGeneration = false
+                        awaitingToken = 0
+                    }
+                }
+                #endif
+                break
+            case .rife:
+                if let generated = frameGen.peekGeneratedFrame(token: awaitingToken, maxAge: 0.35) {
+                    if framePresentation.present(pixelBuffer: generated, in: view) {
+                        frameGen.consumeGeneratedFrame(token: awaitingToken)
+                        frameGen.noteGeneratedFrameDisplayed()
+                        awaitingGeneration = false
+                        awaitingToken = 0
+                        return .done
+                    }
+                    frameGen.discardGeneratedFrame()
+                    awaitingGeneration = false
+                    awaitingToken = 0
+                }
+            default:
+                awaitingGeneration = false
+                awaitingToken = 0
+            }
+            if awaitingGeneration {
+                if now - awaitingSince <= awaitingTimeout { return .done }
+                // The interpolator did not deliver in time: drop it and show the real frame.
+                awaitingGeneration = false
+                awaitingToken = 0
+                frameGen.discardGeneratedFrame()
+                framePresentation.discardPendingGeneration()
+            }
         }
-        return true
+
+        // Show the held-back real frame; the next 3D frame is rendered off-screen in the same
+        // tick (ordered behind this copy on the renderer's queue).
+        if renderer.present(texture: deferred, in: view) {
+            deferredFrame = nil
+            return .renderDeferred
+        }
+        return .done
     }
 
     /// Drops any pending frame-generation request (pause, settings change).
     func cancelPendingGeneration() {
         awaitingGeneration = false
+        awaitingToken = 0
+        deferredFrame = nil
         frameGen.discardGeneratedFrame()
         framePresentation.discardPendingGeneration()
     }

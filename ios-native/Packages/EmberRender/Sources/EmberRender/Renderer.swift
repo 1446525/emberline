@@ -88,6 +88,7 @@ public final class Renderer {
 
     // Output stage targets (full drawable size).
     private var compositePipelineLDR: MTLRenderPipelineState?
+    private var copyPipeline: MTLRenderPipelineState?
     private var gbufferResolvePipeline: MTLComputePipelineState?
     private var prevViewProjection: Mat4 = .identity
     private var hasPrevFrame = false
@@ -132,7 +133,9 @@ public final class Renderer {
         guard let library = device.makeDefaultLibrary() else { throw RendererError.noLibrary }
         let names = ["ember_scene_vertex", "ember_scene_fragment", "ember_sky_vertex", "ember_sky_fragment",
                      "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite",
-                     "ember_ssr_fragment", "ember_ssao_fragment", "ember_volumetric_fragment", "ember_metalfx_guides"]
+                     "ember_ssr_fragment", "ember_ssao_fragment", "ember_volumetric_fragment",
+                     "ember_neural_motion", "ember_neural_detail", "ember_neural_ao", "ember_metalfx_guides",
+                     "ember_frame_copy_fragment"]
         var functions: [String: MTLFunction] = [:]
         for name in names {
             guard let fn = library.makeFunction(name: name) else { throw RendererError.missingShader(name) }
@@ -208,6 +211,8 @@ public final class Renderer {
         ldrDesc.colorAttachments[0].pixelFormat = colorPixelFormat
         ldrDesc.colorAttachments[0].isBlendingEnabled = false
         self.compositePipelineLDR = try device.makeRenderPipelineState(descriptor: ldrDesc)
+        // Full-screen scaled copy (fallback upscale, deferred/off-screen frame presentation).
+        self.copyPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_frame_copy_fragment", pixelFormat: colorPixelFormat))
         self.ssrPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssr_fragment", pixelFormat: hdrFormat))
         self.ssaoPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssao_fragment", pixelFormat: .r8Unorm))
         self.volumetricPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_volumetric_fragment", pixelFormat: hdrFormat))
@@ -314,13 +319,15 @@ public final class Renderer {
 
     // MARK: - Frame
 
-    public func draw(in view: MTKView, camera: CameraState, time: Float, snapshot: SessionSnapshot) {
+    @discardableResult
+    public func draw(in view: MTKView, camera: CameraState, time: Float, snapshot: SessionSnapshot, deferPresentation: Bool = false) -> MTLTexture? {
         if !loggedFirstFrame {
             loggedFirstFrame = true
             NSLog("EMBERLINE native: first draw call size=%.0fx%.0f", view.drawableSize.width, view.drawableSize.height)
         }
-        guard let drawable = view.currentDrawable,
-              let commandBuffer = queue.makeCommandBuffer() else { return }
+        let drawable: MTLDrawable? = deferPresentation ? nil : view.currentDrawable
+        if !deferPresentation && drawable == nil { return nil }
+        guard let commandBuffer = queue.makeCommandBuffer() else { return nil }
 
         let outW = Int(max(view.drawableSize.width, 1))
         let outH = Int(max(view.drawableSize.height, 1))
@@ -339,7 +346,7 @@ public final class Renderer {
         guard ensureTargets(width: iw, height: ih, outputWidth: outW, outputHeight: outH),
               let resolved = sceneResolved, let depth = depthTarget, let depthResolved = depthResolvedTarget,
               let gbuffer = gbufferResolved, let reflected = reflectionTarget, let volumetrics = volumetricTarget,
-              let ssao = ssaoTarget, let bloomA = bloomA, let bloomB = bloomB else { return }
+              let ssao = ssaoTarget, let bloomA = bloomA, let bloomB = bloomB else { return nil }
         let neuralDepth = samples > 1 ? depthResolved : depth
 
         let aspect = Float(iw) / Float(ih)
@@ -609,7 +616,7 @@ public final class Renderer {
         // into the drawable), so the frame-generation hook can sample exactly what is displayed.
         guard let ldr = ensureLDR(width: iw, height: ih), let compLDR = compositePipelineLDR else {
             commandBuffer.commit()
-            return
+            return nil
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = ldr
@@ -638,19 +645,21 @@ public final class Renderer {
             neuralOutputStage(commandBuffer: commandBuffer, np: np, ldr: ldr, final: final,
                               depth: neuralDepth, gbuffer: gbuffer, motion: motionTex)
             presentedTexture = final
-            // Present: copy the neural output stage into the drawable.
-            blitCopy(commandBuffer: commandBuffer, from: final, to: drawable.texture)
+            // Present: copy the neural output stage into the drawable (scaled if needed).
+            if let drawable { copyTexture(commandBuffer: commandBuffer, from: final, to: drawable.texture) }
         } else {
             presentedTexture = ldr
-            blitCopy(commandBuffer: commandBuffer, from: ldr, to: drawable.texture)
+            if let drawable { copyTexture(commandBuffer: commandBuffer, from: ldr, to: drawable.texture) }
         }
         if np.useFrameGen {
+            // Frame generation works on the internal-resolution colour (matching the depth and
+            // motion textures) and targets the full output size when it produces its result.
             let inputs = NeuralFrameGenInputs(
-                color: presentedTexture, depth: neuralDepth, motion: motionTex,
+                color: ldr, depth: neuralDepth, motion: motionTex,
                 viewMatrix: lastViewMatrix, projectionMatrix: lastProjectionMatrix,
                 fieldOfViewDegrees: camera.fovYDegrees, nearPlane: Renderer.nearPlane,
                 farPlane: Renderer.farPlane, deltaTime: frameDelta,
-                width: presentedTexture.width, height: presentedTexture.height)
+                width: outW, height: outH)
             neuralHooks?.neuralFrameGenInputs(inputs, commandBuffer: commandBuffer)
         }
 
@@ -667,8 +676,45 @@ public final class Renderer {
         }
         prevViewProjection = frame.viewProjection
         hasPrevFrame = true
+        if let drawable { commandBuffer.present(drawable) }
+        commandBuffer.commit()
+        return presentedTexture
+    }
+
+    /// Presents an offscreen frame texture into the view's next drawable. Encoded on the
+    /// renderer's own command queue so it is ordered after the command buffer that produced
+    /// `texture` (and before the next render that reuses its target).
+    @discardableResult
+    public func present(texture: MTLTexture, in view: MTKView) -> Bool {
+        guard let drawable = view.currentDrawable, let commandBuffer = queue.makeCommandBuffer() else { return false }
+        copyTexture(commandBuffer: commandBuffer, from: texture, to: drawable.texture)
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        return true
+    }
+
+    /// Copies `src` into `dst`; uses a full-screen render pass when the sizes differ so the
+    /// image always fills the destination instead of sitting in a corner.
+    private func copyTexture(commandBuffer: MTLCommandBuffer, from src: MTLTexture, to dst: MTLTexture) {
+        if src.width == dst.width && src.height == dst.height {
+            blitCopy(commandBuffer: commandBuffer, from: src, to: dst)
+            return
+        }
+        if let pipe = copyPipeline {
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = dst
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
+                enc.label = "PostCopy"
+                enc.setRenderPipelineState(pipe)
+                enc.setFragmentTexture(src, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+                return
+            }
+        }
+        blitCopy(commandBuffer: commandBuffer, from: src, to: dst)
     }
 
     /// MetalFX temporal upscale (or resample fallback) into `final`, then the detail pass.
@@ -934,9 +980,10 @@ public final class Renderer {
         s.specularAlbedoTexture = input
         s.normalTexture = normal
         s.roughnessTexture = roughness
-        // Motion vectors are in input pixels; the scaler wants UV-space motion.
-        s.motionVectorScaleX = Float(input.width)
-        s.motionVectorScaleY = Float(input.height)
+        // Motion vectors are (current - previous) in input pixels (top-left origin); MetalFX
+        // expects (previous - current) pixel offsets, so negate them.
+        s.motionVectorScaleX = -1.0
+        s.motionVectorScaleY = -1.0
         // Cancel the sub-pixel jitter applied to the projection (NDC offset -> pixel offset).
         s.jitterOffsetX = lastJitterNDC.x * 0.5 * Float(input.width)
         s.jitterOffsetY = lastJitterNDC.y * 0.5 * Float(input.height)
@@ -958,9 +1005,10 @@ public final class Renderer {
         s.depthTexture = depth
         s.motionTexture = motion
         s.outputTexture = output
-        // Motion vectors are in input pixels; the scaler wants UV-space motion.
-        s.motionVectorScaleX = Float(input.width)
-        s.motionVectorScaleY = Float(input.height)
+        // Motion vectors are (current - previous) in input pixels (top-left origin); MetalFX
+        // expects (previous - current) pixel offsets, so negate them.
+        s.motionVectorScaleX = -1.0
+        s.motionVectorScaleY = -1.0
         // Cancel the sub-pixel jitter applied to the projection (NDC offset -> pixel offset).
         s.jitterOffsetX = lastJitterNDC.x * 0.5 * Float(input.width)
         s.jitterOffsetY = lastJitterNDC.y * 0.5 * Float(input.height)
@@ -975,18 +1023,22 @@ public final class Renderer {
     /// Bilinear upscale fallback (blit is a copy, not a filter): use the detail compute kernel
     /// with amount 0 to resample to the output size, so a resized view still gets a full frame.
     private func encodeBilinear(commandBuffer: MTLCommandBuffer, from src: MTLTexture, to dst: MTLTexture) {
-        if let pipe = detailPipeline, src.width != dst.width || src.height != dst.height {
-            var zero = SIMD4<Float>(0, 0, 0, 0)
-            if let cenc = commandBuffer.makeComputeCommandEncoder() {
-                cenc.label = "NeuralResample"
-                cenc.setComputePipelineState(pipe)
-                cenc.setTexture(src, index: 0)
-                cenc.setTexture(dst, index: 1)
-                cenc.setBytes(&zero, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-                let tw = pipe.threadExecutionWidth, th = pipe.maxTotalThreadsPerThreadgroup / tw
-                cenc.dispatchThreads(MTLSize(width: dst.width, height: dst.height, depth: 1), threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
-                cenc.endEncoding()
+        if src.width != dst.width || src.height != dst.height {
+            if let pipe = detailPipeline {
+                var zero = SIMD4<Float>(0, 0, 0, 0)
+                if let cenc = commandBuffer.makeComputeCommandEncoder() {
+                    cenc.label = "NeuralResample"
+                    cenc.setComputePipelineState(pipe)
+                    cenc.setTexture(src, index: 0)
+                    cenc.setTexture(dst, index: 1)
+                    cenc.setBytes(&zero, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+                    let tw = pipe.threadExecutionWidth, th = pipe.maxTotalThreadsPerThreadgroup / tw
+                    cenc.dispatchThreads(MTLSize(width: dst.width, height: dst.height, depth: 1), threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
+                    cenc.endEncoding()
+                    return
+                }
             }
+            copyTexture(commandBuffer: commandBuffer, from: src, to: dst)
             return
         }
         blitCopy(commandBuffer: commandBuffer, from: src, to: dst)

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-31 — full-screen upscale and frame-generation pacing fix (native iOS, v0.7.1)
+
+### Fixed
+
+- **Top-left-corner 3D view / black borders (`Renderer.swift`):** the renderer never loaded the `ember_neural_detail`, `ember_neural_motion` and `ember_neural_ao` compute kernels from the shader library, so `detailPipeline`, `motionPipeline` and `aoPipeline` were nil. With no motion texture MetalFX temporal upscaling was skipped and the bilinear fallback became a plain blit of the internal 720p frame into the top-left of the 1080p `NeuralFinal` texture (the rest black) — the game filled only about two thirds of the screen. The compute functions are now loaded, the resample fallback works, and every copy between different texture sizes goes through a full-screen scaled copy pass (`copyTexture` / `copyPipeline`).
+- **Frame-generation flashing (`NeuralFramePresentation.swift`, `GameEngine.swift`, `Renderer.swift`):** the interpolated frame between rendered frame N-1 and N was presented *after* N had already been shown, so the picture jumped back an in-between frame on every generated frame. `Renderer.draw` can now render off-screen and return its final texture (`deferPresentation: true`), and `NeuralRenderingEngine.frameGenTick` holds that real frame until the interpolated frame for it has been presented, then shows the real frame and starts the next off-screen render in the same tick. Displayed frames now run in order (…, interpolated, real, …) without flicker, for both RIFE and MetalFX.
+- **MetalFX motion vectors (`Renderer.swift`, `NeuralFramePresentation.swift`):** the motion kernel writes `(current - previous)` in pixels; the temporal scalers were additionally multiplying by the input width/height. Both temporal scalers now use a `-1` pixel scale (previous - current), matching MetalFX. MetalFX frame interpolation now uses the internal-resolution colour input (matching depth and motion textures) with separate input/output history and output texture sizes, and frame generation receives the internal LDR colour while targeting the full output size.
+
+### Not verified
+
+- No iPhone was available in this pass; the fixes were compiled by the v0.7.1 GitHub Actions device build and verified by reading the code. On-device frame rate, the look of the MetalFX temporal upscale and RIFE interpolation quality remain unmeasured.
+
 ## 2026-12-31 — MetalFX frame interpolator for frame generation
 
 ### Changed
