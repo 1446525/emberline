@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-31 — presentation queue and short interpolation grace (native iOS, v0.7.3)
+
+### Fixed
+
+- **Frame-generation slowdown and flicker (`NeuralFramePresentation.swift`, `NeuralRenderingEngine.swift`, `GameEngine.swift`, `Renderer.swift`, `NeuralFrameGeneration.swift`):** v0.7.2 presented frames through the renderer's own queue, where a real frame's copy sat behind the next off-screen render (up to a whole frame time late), and it waited up to 0.15–0.4 s for a late interpolated frame while the two-slot queue blocked further rendering. Real frames are now copied to the drawable on the dedicated presentation queue, only after their GPU render has completed (a completion callback marks each queued frame ready); the renderer cycles three output slots; and an interpolated frame gets at most one display tick of grace after its real frame is ready before it is dropped. RIFE inference now runs with `computeUnits = .cpuAndNeuralEngine` so it no longer competes with GPU rendering.
+
+### Not verified
+
+- No iPhone was available in this pass; the changes were compiled by the v0.7.3 GitHub Actions device build and checked by reading the code. On-device smoothness, presented frame rate and RIFE latency remain unmeasured.
+
 ## 2026-12-31 — frame-generation render-ahead queue (native iOS, v0.7.2)
 
 ### Fixed

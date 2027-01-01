@@ -46,6 +46,9 @@ final class NeuralRenderingEngine {
     var lastRenderToken = 0
     /// Tokens whose pair could not be submitted (first frame, RIFE busy): show the real frame.
     var failedTokens: Set<Int> = []
+    /// Monotonic id of the off-screen render currently being encoded.
+    var nextDeferredRenderID = 0
+    var lastDeferredRenderID = 0
     var nextGenerationToken = 0
     var lastDisplayTick: CFTimeInterval = 0
     var displayInterval: CFTimeInterval = 1.0 / 60.0
@@ -97,6 +100,8 @@ final class NeuralRenderingEngine {
                 self.frameQueue.removeAll()
                 self.lastRenderToken = 0
                 self.failedTokens.removeAll()
+                self.nextDeferredRenderID = 0
+                self.lastDeferredRenderID = 0
                 self.frameGen.discardGeneratedFrame()
                 self.framePresentation.discardPendingGeneration()
                 self.framePresentation.resetGenerationState()
@@ -218,6 +223,9 @@ struct NeuralDeferredFrame {
     var texture: MTLTexture
     var token: Int
     var interpShown: Bool
+    var ready: Bool
+    var readyAt: CFTimeInterval
+    var renderID: Int
     var queuedAt: CFTimeInterval
 }
 
