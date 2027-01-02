@@ -60,7 +60,7 @@ final class NeuralRenderingEngine {
         self.modelManager = NeuralModelManager(modelDirectory: modelDirectory)
         self.temporal = NeuralTemporalReconstruction(device: device)
         self.superResolution = NeuralSuperResolution(device: device)
-        self.superResolution.configure(device: device)
+        self.superResolution.configure(device: device, modelDirectory: modelDirectory)
         self.denoiser = NeuralDenoiser(device: device)
         self.motion = NeuralMotionEstimator(device: device)
         // Xcode compiles bundled .mlpackage files into .mlmodelc; accept both layouts.
@@ -157,14 +157,42 @@ final class NeuralRenderingEngine {
         w = min(w, max(2, outW & ~1))
         h = min(h, max(2, outH & ~1))
         d.internalWidth = w; d.internalHeight = h
-        let upscaling = w < outW || h < outH
+        var upscaling = w < outW || h < outH
         d.useTemporalUpscale = upscaling
-        d.useMetalFX = s.temporalUpscaling && s.upscaler == .metalFX && temporal.isMetalFXAvailable && upscaling
-        d.useNeuralDetail = s.neuralDetailEnhancement && s.neuralSuperResolution && superResolution.isAvailable
+        // Bundled Core ML super-resolution (PiperSR 2x). When selected and loaded it owns the
+        // internal size (its fixed 16:9 model input) and upscales the frame itself; MetalFX
+        // stays as the fallback while the model loads, while it is paused for being slow, or
+        // when the model is missing.
+        let wantsSR = s.upscaler == .neural && s.temporalUpscaling
+        if wantsSR && superResolution.isModelLoaded {
+            let ceiling: Int
+            switch s.preset {
+            case .performance: ceiling = 0
+            case .balanced: ceiling = 1
+            case .quality, .maximum: ceiling = 2
+            }
+            // Called every frame so measured inference time can raise/lower the tier and a
+            // paused model can resume after its cool-down.
+            _ = superResolution.selectTier(ceiling: ceiling)
+        }
+        d.useNeuralSR = wantsSR && superResolution.isModelAvailable
+        if d.useNeuralSR {
+            let shape = superResolution.currentShape
+            d.internalWidth = shape.w
+            d.internalHeight = shape.h
+            d.effectiveScale = Float(shape.w) / Float(max(outW, 1))
+            d.qualityReason = "PiperSR 2× \(shape.w)×\(shape.h)"
+            d.useTemporalUpscale = true
+            upscaling = true
+        }
+        d.useMetalFX = s.temporalUpscaling && (s.upscaler == .metalFX || (wantsSR && !d.useNeuralSR)) && temporal.isMetalFXAvailable && upscaling
+        d.useNeuralDetail = s.neuralDetailEnhancement && s.neuralSuperResolution && superResolution.isAvailable && !d.useNeuralSR
         d.useDenoise = s.neuralDenoising && denoiser.isAvailable
         d.denoiseStrength = s.preset == .performance ? 0.25 : (s.preset == .quality ? 0.5 : 0.35)
         d.detailAmount = s.preset == .performance ? 0.15 : (s.preset == .quality ? 0.35 : 0.25)
-        d.useFrameGen = s.frameGeneration && s.frameGenIntensity > 0 && frameGen.activeBackend != .none
+        // Frame generation needs the renderer's internal-resolution colour/depth/motion at the
+        // drawable aspect; the super-resolution model owns the frame while it is active.
+        d.useFrameGen = s.frameGeneration && s.frameGenIntensity > 0 && frameGen.activeBackend != .none && !d.useNeuralSR
         d.frameGenIntensity = s.frameGenIntensity
         d.frameGenBackend = frameGen.activeBackend
         d.reflectionScale = s.reflectionQuality
@@ -182,13 +210,14 @@ final class NeuralRenderingEngine {
                                 intensity: decision.frameGenIntensity,
                                 internalSize: internalSize, outputSize: outputSize,
                                 model: modelManager.activeModelName,
-                                upscaler: decision.useMetalFX ? temporal.metalFXModelName : (decision.effectiveScale < 0.999 ? "Bilinear (fallback)" : "Native"),
+                                upscaler: decision.useNeuralSR ? superResolution.statusText : (decision.useMetalFX ? temporal.metalFXModelName : (decision.effectiveScale < 0.999 ? "Bilinear (fallback)" : "Native")),
                                 frameGen: decision.useFrameGen ? frameGen.statusText : "off",
                                 active: decision.useFrameGen)
         if let m = m {
             settingsModel.capabilities.rifeStatus = frameGen.statusText
             settingsModel.capabilities.rifeModelCount = frameGen.availableModelSizes.count
             settingsModel.capabilities.metalFXStatus = temporal.statusText
+            settingsModel.capabilities.srStatus = superResolution.statusText
             settingsModel.capabilities.rayTracingStatus = device.supportsRaytracing ? "Metal 3 hardware ray tracing" : "unsupported (SSR)"
             settingsModel.objectWillChange.send()
             _ = m
@@ -238,6 +267,7 @@ struct NeuralFrameDecision {
     var useTemporalUpscale = false
     var useMetalFX = false
     var useNeuralDetail = false
+    var useNeuralSR = false
     var useDenoise = false
     var denoiseStrength: Float = 0.35
     var detailAmount: Float = 0.25

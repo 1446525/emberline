@@ -224,8 +224,9 @@ public final class GameSession {
             }
         }
 
-        // Camera and nearest vehicle prompt.
-        camera = player.camera(colliders: city.colliders, aiming: aiming)
+        // Camera and nearest vehicle prompt. Nearby cars also block the camera so it cannot
+        // slide inside a parked car that is right behind the player.
+        camera = player.camera(colliders: city.colliders + cameraObstacles(near: player.state.position, radius: 7), aiming: aiming)
         nearestVehicle = findNearestVehicle(to: player.state.position, maxDistance: 5.5)
         if input.wasPressed(.triangle), let idx = nearestVehicle {
             enterVehicle(idx)
@@ -434,6 +435,17 @@ public final class GameSession {
         }
     }
 
+    /// Vehicle footprints near a point, used as extra camera collision boxes.
+    private func cameraObstacles(near p: Vec3, radius: Float) -> [OBB] {
+        var boxes: [OBB] = []
+        for v in vehicles {
+            let reach = v.spec.length * 0.6 + radius
+            if abs(v.x - p.x) > reach || abs(v.z - p.z) > reach { continue }
+            boxes.append(vehicleBox(v))
+        }
+        return boxes
+    }
+
     private func chaseCamera(for v: VehicleEntity) -> CameraState {
         let s = v.spec
         let target = Vec3(v.x, 1.25 + s.height * 0.35, v.z) + Vec3(v.forwardX, 0, v.forwardZ) * (s.length * 0.12)
@@ -441,16 +453,38 @@ public final class GameSession {
         let cp = fcos(drivePitch), sp = fsin(drivePitch)
         let forward = Vec3(fsin(yaw) * cp, sp, fcos(yaw) * cp)
         let wanted = 6.4 + s.length * 0.42 + clamp(abs(v.speed) / s.topSpeed, 0, 1) * 1.4
-        var dist = wanted
+        var blockedDist = wanted
         let desired = target - forward * wanted
         for box in city.colliders {
             if let t = box.rayEntry(from: target, to: desired) {
                 let d = t * wanted
-                if d < dist { dist = d }
+                if d < blockedDist { blockedDist = d }
             }
         }
-        if dist < wanted { dist = max(2.2, dist - 0.3) }
-        var eye = target - forward * dist
+        // Other cars also stop the camera from sliding through them.
+        for (i, other) in vehicles.enumerated() where i != drivingIndex {
+            let reach = other.spec.length * 0.5 + wanted + 1.0
+            if abs(other.x - target.x) > reach || abs(other.z - target.z) > reach { continue }
+            if let t = vehicleBox(other).rayEntry(from: target, to: desired) {
+                let d = t * wanted
+                if d < blockedDist { blockedDist = d }
+            }
+        }
+        // Keep the camera outside the car body. When a wall is closer than the car's own rear,
+        // the chase view is impossible: sit just behind the car and lift the camera above the
+        // roof instead of dropping it inside the car body (which let the view clip through the
+        // car and the wall).
+        let minOutside = s.length * 0.5 + 0.8
+        var eye: Vec3
+        if blockedDist < wanted {
+            let d = max(0.6, blockedDist - 0.3)
+            eye = target - forward * d
+            if d < minOutside {
+                eye.y = max(eye.y, s.height + 1.0)
+            }
+        } else {
+            eye = desired
+        }
         eye.y = max(eye.y, 0.5)
         let speedFrac = clamp(abs(v.speed) / s.topSpeed, 0, 1)
         return CameraState(eye: eye, target: target, yaw: yaw, pitch: drivePitch, fovYDegrees: 64 + speedFrac * 12)
@@ -519,7 +553,7 @@ public final class GameSession {
         player.state.pitch = 0.12
         player.state.dodgeTimer = 0
         player.state.aiming = false
-        camera = player.camera(colliders: city.colliders, aiming: false)
+        camera = player.camera(colliders: city.colliders + cameraObstacles(near: player.state.position, radius: 7), aiming: false)
         onEnterExitVehicle?()
     }
 
@@ -568,12 +602,18 @@ public final class GameSession {
             snap.characters.append(CharacterSnapshot(bodyIndex: ped.bodyIndex, root: root, parts: CharacterAnimator.parts(body: body, pose: pose)))
         }
         if isOnFoot {
-            let pose = playerPose()
-            let root = player.modelMatrix
-            let body = characterBodies[0]
-            snap.characters.append(CharacterSnapshot(bodyIndex: 0, root: root, parts: CharacterAnimator.parts(body: body, pose: pose)))
-            let wm = CharacterAnimator.weaponMatrix(body: body, pose: pose, root: root)
-            snap.weapon = WeaponSnapshot(weaponIndex: weapons.index, model: wm, muzzleFlash: weapons.muzzleFlash)
+            // When the third-person camera is squeezed right up to the player's head (wall or
+            // car behind), hide the player's own model so the view never shows the inside of
+            // the character.
+            let head = player.state.position + Vec3(0, player.cameraTargetHeight, 0)
+            if distance(cameraEye, head) > 0.95 {
+                let pose = playerPose()
+                let root = player.modelMatrix
+                let body = characterBodies[0]
+                snap.characters.append(CharacterSnapshot(bodyIndex: 0, root: root, parts: CharacterAnimator.parts(body: body, pose: pose)))
+                let wm = CharacterAnimator.weaponMatrix(body: body, pose: pose, root: root)
+                snap.weapon = WeaponSnapshot(weaponIndex: weapons.index, model: wm, muzzleFlash: weapons.muzzleFlash)
+            }
         }
         return snap
     }

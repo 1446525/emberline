@@ -254,10 +254,11 @@ public final class PlayerController {
                 }
             }
         }
-        // Only pull the camera in when something is in the way; in the open it
-        // keeps the full orbit distance.
+        // Only pull the camera in when something is in the way; in the open it keeps the full
+        // orbit distance. Never push it past the obstacle: the old fixed 1.3 m minimum put
+        // the camera through a wall or car that was right behind the player.
         if blocked {
-            dist = Swift.max(1.3, dist - 0.3)
+            dist = Swift.max(0.3, dist - 0.3)
         }
         // Keep the camera on the near side of the bay edge when the player stands by the water.
         var eye = target - forward * dist

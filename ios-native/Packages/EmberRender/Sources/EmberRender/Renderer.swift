@@ -89,6 +89,7 @@ public final class Renderer {
     // Output stage targets (full drawable size).
     private var compositePipelineLDR: MTLRenderPipelineState?
     private var copyPipeline: MTLRenderPipelineState?
+    private var neuralSRPresentPipeline: MTLRenderPipelineState?
     private var gbufferResolvePipeline: MTLComputePipelineState?
     private var prevViewProjection: Mat4 = .identity
     private var hasPrevFrame = false
@@ -135,7 +136,7 @@ public final class Renderer {
                      "ember_shadow_vertex", "ember_post_vertex", "ember_bloom_bright", "ember_bloom_blur", "ember_bloom_composite",
                      "ember_ssr_fragment", "ember_ssao_fragment", "ember_volumetric_fragment",
                      "ember_neural_motion", "ember_neural_detail", "ember_neural_ao", "ember_metalfx_guides",
-                     "ember_frame_copy_fragment"]
+                     "ember_frame_copy_fragment", "ember_neural_sr_present_fragment"]
         var functions: [String: MTLFunction] = [:]
         for name in names {
             guard let fn = library.makeFunction(name: name) else { throw RendererError.missingShader(name) }
@@ -211,8 +212,12 @@ public final class Renderer {
         ldrDesc.colorAttachments[0].pixelFormat = colorPixelFormat
         ldrDesc.colorAttachments[0].isBlendingEnabled = false
         self.compositePipelineLDR = try device.makeRenderPipelineState(descriptor: ldrDesc)
-        // Full-screen scaled copy (fallback upscale, deferred/off-screen frame presentation).
+        // Full-screen scaled copy (fallback upscale, deferred/off-screen frame presentation,
+        // and the super-resolution model input capture).
         self.copyPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_frame_copy_fragment", pixelFormat: colorPixelFormat))
+        // Super-resolution result: crops the model's 16:9 output to the drawable aspect and
+        // stretches it into the final LDR texture.
+        self.neuralSRPresentPipeline = try? device.makeRenderPipelineState(descriptor: postDescriptor("ember_neural_sr_present_fragment", pixelFormat: colorPixelFormat))
         self.ssrPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssr_fragment", pixelFormat: hdrFormat))
         self.ssaoPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_ssao_fragment", pixelFormat: .r8Unorm))
         self.volumetricPipeline = try device.makeRenderPipelineState(descriptor: postDescriptor("ember_volumetric_fragment", pixelFormat: hdrFormat))
@@ -350,12 +355,50 @@ public final class Renderer {
               let ssao = ssaoTarget, let bloomA = bloomA, let bloomB = bloomB else { return nil }
         let neuralDepth = samples > 1 ? depthResolved : depth
 
+        let useSR = np.useNeuralSR && (iw != outW || ih != outH)
         let aspect = Float(iw) / Float(ih)
-        let jitter: SIMD2<Float> = (useNeural && np.useMetalFX) ? np.jitter : .zero
-        var frame = makeFrame(camera: camera, aspect: aspect, time: time, jitter: jitter)
+        let outAspect = Float(outW) / Float(outH)
+        // Sub-pixel jitter in input pixels (-0.5...0.5). Apple's MetalFX convention (WWDC22
+        // session 10103 and the "Applying temporal antialiasing and upscaling using MetalFX"
+        // sample): the projection gets an NDC offset of -2 * jitter / internalSize, and the
+        // scaler's jitterOffset is (jitter.x, -jitter.y).
+        let pixelJitter: SIMD2<Float> = (useNeural && np.useMetalFX) ? np.jitter : .zero
+        let ndcJitter = SIMD2<Float>(-2.0 * pixelJitter.x / Float(max(iw, 1)),
+                                     -2.0 * pixelJitter.y / Float(max(ih, 1)))
+        lastJitterMetalFX = SIMD2<Float>(pixelJitter.x, -pixelJitter.y)
+        // Super-resolution draws at the model's 16:9 input shape. Widen the vertical FOV so the
+        // model frame covers the whole drawable without letterbox bars, then crop the result
+        // to the drawable aspect below (the visible view keeps the camera's FOV).
+        var frameCamera = camera
+        if useSR && outAspect > aspect {
+            let halfFov = Double(camera.fovYDegrees) * Double.pi / 360.0
+            let t = tan(halfFov) * Double(outAspect / aspect)
+            frameCamera.fovYDegrees = Float(2.0 * atan(t) * 180.0 / Double.pi)
+        }
+        var srRegion = SIMD4<Float>(0, 0, 1, 1)
+        if useSR {
+            if outAspect >= aspect {
+                let f = aspect / max(outAspect, 0.0001)
+                srRegion = SIMD4<Float>(0, (1 - f) * 0.5, 1, f)
+            } else {
+                let f = outAspect / max(aspect, 0.0001)
+                srRegion = SIMD4<Float>((1 - f) * 0.5, 0, f, 1)
+            }
+        }
+        // A cut (vehicle enter/exit, teleport, respawn) or a frame without the scaler drops the
+        // temporal history so MetalFX cannot blend the previous view into the new one.
+        let camFwdNow = EmberCore.normalize(camera.target - camera.eye)
+        if !(useNeural && np.useMetalFX) {
+            metalFXHistoryValid = false
+            metalFXDenoisedHistoryValid = false
+        } else if let pe = prevCameraEye, let pf = prevCameraForward,
+                  EmberCore.distance(camera.eye, pe) > 2.0 || EmberCore.dot(camFwdNow, pf) < 0.6 {
+            metalFXHistoryValid = false
+            metalFXDenoisedHistoryValid = false
+        }
+        var frame = makeFrame(camera: frameCamera, aspect: aspect, time: time, jitter: ndcJitter)
         let invCurrentVP = frame.viewProjection.inverse()
         let prevVP = hasPrevFrame ? prevViewProjection : frame.viewProjection
-        lastJitterNDC = jitter
         lastFrameInvVP = invCurrentVP
         lastFramePrevVP = prevVP
         var reflUniforms = ReflectionUniforms()
@@ -389,26 +432,11 @@ public final class Renderer {
             characters.append((c.bodyIndex, c.root, c.parts, EmberCore.distance(center, camEye)))
         }
 
-        // 2a. Neural ambient occlusion from the previous frame's G-buffer (runs before the
-        // scene pass overwrites it in this command buffer).
-        if np.useAO, hasPrevFrame, let aoPipe = aoPipeline, let ao = ensureAO(width: iw, height: ih) {
-            aoTargetStorage = ao
-            aoScale = 1
-            if let cenc = commandBuffer.makeComputeCommandEncoder() {
-                cenc.label = "NeuralAO"
-                cenc.setComputePipelineState(aoPipe)
-                cenc.setTexture(gbuffer, index: 0)
-                cenc.setTexture(ao, index: 1)
-                var aoParams = SIMD4<Float>(Float(max(6, min(iw, ih) / 90)), Renderer.farPlane, 0.9, 0)
-                cenc.setBytes(&aoParams, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-                let w = aoPipe.threadExecutionWidth, h = aoPipe.maxTotalThreadsPerThreadgroup / w
-                cenc.dispatchThreads(MTLSize(width: iw, height: ih, depth: 1), threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1))
-                cenc.endEncoding()
-            }
-        } else {
-            aoTargetStorage = nil
-            aoScale = 0
-        }
+        // Ambient occlusion comes only from the same-frame SSAO pass applied in the
+        // composite. The old neural AO sampled the previous frame's G-buffer, which lagged the
+        // camera by one frame (dark halos that swam over the ground) and doubled the SSAO.
+        aoTargetStorage = nil
+        aoScale = 0
 
         // 1. Cascaded shadow maps: a tight near cascade around the camera target for crisp
         // contact shadows, and the wide far cascade for the street grid.
@@ -538,8 +566,9 @@ public final class Renderer {
             cenc.endEncoding()
         }
 
-        // 2a. Screen-space ambient occlusion (half resolution) from the G-buffer.
-        if let aoEnc = postEncoder(commandBuffer, target: ssao, label: "SSAO") {
+        // 2a. Screen-space ambient occlusion (half resolution) from the current frame's G-buffer.
+        let ssaoEnabled = np.useAO
+        if ssaoEnabled, let aoEnc = postEncoder(commandBuffer, target: ssao, label: "SSAO") {
             var aoUniforms = ReflectionUniforms()
             aoUniforms.params = SIMD4<Float>(0.85, 0, 1.0, 0)
             aoUniforms.screen = SIMD4<Float>(Float(ssao.width), Float(ssao.height), Renderer.farPlane, 0)
@@ -633,7 +662,7 @@ public final class Renderer {
             cenc.setFragmentTexture(bloomA, index: 1)
             cenc.setFragmentTexture(reflected, index: 2)
             cenc.setFragmentTexture(volumetrics, index: 3)
-            cenc.setFragmentTexture(ssao, index: 4)
+            cenc.setFragmentTexture(ssaoEnabled ? ssao : textures.white, index: 4)
             cenc.setFragmentTexture(gbuffer, index: 5)
             cenc.setFragmentBytes(&post, length: MemoryLayout<PostUniforms>.stride, index: 1)
             cenc.setFragmentBytes(&frame, length: MemoryLayout<FrameUniforms>.stride, index: 2)
@@ -641,13 +670,30 @@ public final class Renderer {
             cenc.endEncoding()
         }
         var motionTex: MTLTexture?
-        if useNeural || np.useFrameGen {
+        if (useNeural && !useSR) || np.useFrameGen {
             motionTex = encodeMotion(commandBuffer: commandBuffer, depth: neuralDepth, invVP: invCurrentVP, prevVP: prevVP)
+        }
+        if useSR, let captureTarget = neuralHooks?.neuralSRCaptureTarget(), let capturePipe = copyPipeline {
+            // Copy the low-resolution frame into the super-resolution model input (same size,
+            // same sRGB format, so the pixels are unchanged).
+            let capPass = MTLRenderPassDescriptor()
+            capPass.colorAttachments[0].texture = captureTarget
+            capPass.colorAttachments[0].loadAction = .dontCare
+            capPass.colorAttachments[0].storeAction = .store
+            if let cenc = commandBuffer.makeRenderCommandEncoder(descriptor: capPass) {
+                cenc.label = "NeuralSRCapture"
+                cenc.setRenderPipelineState(capturePipe)
+                cenc.setFragmentTexture(ldr, index: 0)
+                cenc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                cenc.endEncoding()
+                neuralHooks?.neuralSRSubmitCapture(commandBuffer: commandBuffer)
+            }
         }
         let presentedTexture: MTLTexture
         if useNeural, let final = ensureFinal(width: outW, height: outH, slot: slot) {
             neuralOutputStage(commandBuffer: commandBuffer, np: np, ldr: ldr, final: final,
-                              depth: neuralDepth, gbuffer: gbuffer, motion: motionTex)
+                              depth: neuralDepth, gbuffer: gbuffer, motion: motionTex,
+                              useSR: useSR, srRegion: srRegion)
             presentedTexture = final
             // Present: copy the neural output stage into the drawable (scaled if needed).
             if let drawable { copyTexture(commandBuffer: commandBuffer, from: final, to: drawable.texture) }
@@ -723,8 +769,28 @@ public final class Renderer {
         blitCopy(commandBuffer: commandBuffer, from: src, to: dst)
     }
 
-    /// MetalFX temporal upscale (or resample fallback) into `final`, then the detail pass.
-    private func neuralOutputStage(commandBuffer: MTLCommandBuffer, np: NeuralRenderParams, ldr: MTLTexture, final: MTLTexture, depth: MTLTexture, gbuffer: MTLTexture, motion: MTLTexture?) {
+    /// Core ML super-resolution, MetalFX temporal upscale, or resample fallback into `final`,
+    /// then the detail pass (MetalFX / resample only; never on top of the model output).
+    private func neuralOutputStage(commandBuffer: MTLCommandBuffer, np: NeuralRenderParams, ldr: MTLTexture, final: MTLTexture, depth: MTLTexture, gbuffer: MTLTexture, motion: MTLTexture?, useSR: Bool, srRegion: SIMD4<Float>) {
+        if useSR, let srPipe = neuralSRPresentPipeline {
+            // The model output (2x the 16:9 internal frame) is cropped to the drawable aspect and
+            // stretched into `final`. Before the first model result the current low-resolution
+            // frame is shown through the same crop. No sharpening pass runs on top of it.
+            let srTexture = neuralHooks?.neuralSRPresentTexture()
+            let source = srTexture ?? ldr
+            if let enc = postEncoder(commandBuffer, target: final, label: "NeuralSRPresent") {
+                enc.setRenderPipelineState(srPipe)
+                enc.setFragmentTexture(source, index: 0)
+                var region = srRegion
+                enc.setFragmentBytes(&region, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+                if srTexture != nil {
+                    neuralHooks?.neuralSRPresented(commandBuffer: commandBuffer)
+                }
+            }
+            return
+        }
         if np.useMetalFX, let m = motion, encodeMetalFX(commandBuffer: commandBuffer, input: ldr, depth: depth, motion: m, gbuffer: gbuffer, output: final) {
             // MetalFX wrote `final`.
         } else {
@@ -784,7 +850,7 @@ public final class Renderer {
     private var lastProjectionMatrix: Mat4 = .identity
     private var lastFrameTime: Float = 0
     private var lastFrameDelta: Float = 1.0 / 60.0
-    private var lastJitterNDC: SIMD2<Float> = .zero
+    private var lastJitterMetalFX: SIMD2<Float> = .zero
     public private(set) var lastGPUSeconds: Double = 0
 
     /// Matches `MotionUniforms` in Shaders.metal.
@@ -805,7 +871,7 @@ public final class Renderer {
             let d = MTLFXTemporalDenoisedScalerDescriptor()
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
             d.colorTextureFormat = drawableFormat; d.depthTextureFormat = .depth32Float
-            d.motionTextureFormat = .rgba16Float; d.outputTextureFormat = drawableFormat
+            d.motionTextureFormat = .rg16Float; d.outputTextureFormat = drawableFormat
             d.diffuseAlbedoTextureFormat = drawableFormat
             d.specularAlbedoTextureFormat = drawableFormat
             d.normalTextureFormat = .rgba16Float
@@ -817,7 +883,7 @@ public final class Renderer {
             let d = MTLFXTemporalScalerDescriptor()
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
             d.colorTextureFormat = drawableFormat; d.depthTextureFormat = .depth32Float
-            d.motionTextureFormat = .rgba16Float; d.outputTextureFormat = drawableFormat
+            d.motionTextureFormat = .rg16Float; d.outputTextureFormat = drawableFormat
             metalFXEnabled = MTLFXTemporalScalerDescriptor.supportsDevice(device)
         }
         #endif
@@ -842,7 +908,7 @@ public final class Renderer {
     private func ensureFinal(width: Int, height: Int, slot: Int) -> MTLTexture? {
         let s = ((slot % 3) + 3) % 3
         if let f = ldrFinals[s], f.width == width, f.height == height { return f }
-        ldrFinals[s] = makeTexture("NeuralFinal\(s)", format: drawableFormat, width: width, height: height, usage: [.shaderRead, .shaderWrite])
+        ldrFinals[s] = makeTexture("NeuralFinal\(s)", format: drawableFormat, width: width, height: height, usage: [.renderTarget, .shaderRead, .shaderWrite])
         return ldrFinals[s]
     }
 
@@ -865,7 +931,7 @@ public final class Renderer {
     private func encodeMotion(commandBuffer: MTLCommandBuffer, depth: MTLTexture, invVP: Mat4, prevVP: Mat4) -> MTLTexture? {
         guard let pipe = motionPipeline else { return nil }
         let w = depth.width, h = depth.height
-        guard let motion = makeTexture("Motion", format: .rgba16Float, width: w, height: h, usage: [.shaderRead, .shaderWrite]),
+        guard let motion = makeTexture("Motion", format: .rg16Float, width: w, height: h, usage: [.renderTarget, .shaderRead, .shaderWrite]),
               let cenc = commandBuffer.makeComputeCommandEncoder() else { return nil }
         cenc.label = "NeuralMotion"
         cenc.setComputePipelineState(pipe)
@@ -994,8 +1060,8 @@ public final class Renderer {
         s.motionVectorScaleX = -1.0
         s.motionVectorScaleY = -1.0
         // Cancel the sub-pixel jitter applied to the projection (NDC offset -> pixel offset).
-        s.jitterOffsetX = lastJitterNDC.x * 0.5 * Float(input.width)
-        s.jitterOffsetY = lastJitterNDC.y * 0.5 * Float(input.height)
+        s.jitterOffsetX = lastJitterMetalFX.x
+        s.jitterOffsetY = lastJitterMetalFX.y
         s.isDepthReversed = false
         s.preExposure = 1.0
         s.shouldResetHistory = !metalFXDenoisedHistoryValid
@@ -1019,8 +1085,8 @@ public final class Renderer {
         s.motionVectorScaleX = -1.0
         s.motionVectorScaleY = -1.0
         // Cancel the sub-pixel jitter applied to the projection (NDC offset -> pixel offset).
-        s.jitterOffsetX = lastJitterNDC.x * 0.5 * Float(input.width)
-        s.jitterOffsetY = lastJitterNDC.y * 0.5 * Float(input.height)
+        s.jitterOffsetX = lastJitterMetalFX.x
+        s.jitterOffsetY = lastJitterMetalFX.y
         s.isDepthReversed = false
         s.preExposure = 1.0
         s.reset = !metalFXHistoryValid

@@ -21,7 +21,8 @@ final class NeuralTemporalReconstruction {
     private(set) var metalFXModelName = "MTLFXTemporalDenoisedScaler"
     private(set) var statusText = "off"
 
-    // Halton(2,3) sequence for sub-pixel jitter, in pixels, centered on 0.
+    // Halton(2,3) sequence for sub-pixel jitter, 32 phases (the phase count Apple's MetalFX
+    // sample uses for 2x upscaling).
     private static let halton: [(Float, Float)] = {
         func h(_ i: Int, _ b: Int) -> Float {
             var f: Float = 1.0
@@ -34,7 +35,7 @@ final class NeuralTemporalReconstruction {
             }
             return r
         }
-        return (1...16).map { (h($0, 2), h($0, 3)) }
+        return (1...32).map { (h($0, 2), h($0, 3)) }
     }()
 
     init(device: MTLDevice) {
@@ -47,7 +48,7 @@ final class NeuralTemporalReconstruction {
             d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
             d.colorTextureFormat = .bgra8Unorm_srgb
             d.depthTextureFormat = .depth32Float
-            d.motionTextureFormat = .rgba16Float
+            d.motionTextureFormat = .rg16Float
             d.outputTextureFormat = .bgra8Unorm_srgb
             d.diffuseAlbedoTextureFormat = .bgra8Unorm_srgb
             d.specularAlbedoTextureFormat = .bgra8Unorm_srgb
@@ -61,10 +62,10 @@ final class NeuralTemporalReconstruction {
             if #available(iOS 16.0, *) {
                 let d = MTLFXTemporalScalerDescriptor()
                 d.inputWidth = 640; d.inputHeight = 360; d.outputWidth = 1280; d.outputHeight = 720
-                d.colorTextureFormat = .bgra8Unorm
+                d.colorTextureFormat = .bgra8Unorm_srgb
                 d.depthTextureFormat = .depth32Float
-                d.motionTextureFormat = .rgba16Float
-                d.outputTextureFormat = .bgra8Unorm
+                d.motionTextureFormat = .rg16Float
+                d.outputTextureFormat = .bgra8Unorm_srgb
                 supported = MTLFXTemporalScalerDescriptor.supportsDevice(device)
                 if supported { metalFXModelName = "MTLFXTemporalScaler" }
             }
@@ -73,12 +74,15 @@ final class NeuralTemporalReconstruction {
         #endif
     }
 
-    /// Current jitter in NDC units for a given internal resolution. Call once per frame.
-    func nextJitter(scaleX: Float, scaleY: Float) -> SIMD2<Float> {
-        let h = NeuralTemporalReconstruction.halton[jitterIndex % 16]
+    /// Current jitter in input pixels, range (-0.5, 0.5), following Apple's MetalFX sample
+    /// (WWDC22 session 10103 / "Applying temporal antialiasing and upscaling using MetalFX"):
+    /// - the projection gets an NDC offset of `-2 * jitter / internalSize` on columns.2,
+    /// - `MTLFXTemporalScaler.jitterOffset` gets `(jitter.x, -jitter.y)`.
+    /// Call once per frame.
+    func nextJitter() -> SIMD2<Float> {
+        let h = NeuralTemporalReconstruction.halton[jitterIndex % 32]
         jitterIndex += 1
-        // Halton in [-0.5, 0.5] texels -> NDC (2 / width).
-        return SIMD2<Float>((h.0 - 0.5) * 2.0 * scaleX, (h.1 - 0.5) * 2.0 * scaleY)
+        return SIMD2<Float>(h.0 - 0.5, h.1 - 0.5)
     }
 
     func invalidateHistory() { historyValid = false }

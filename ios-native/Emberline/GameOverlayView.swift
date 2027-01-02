@@ -760,6 +760,7 @@ private struct NeuralSettingsSection: View {
         lines.append("Device: \(c.deviceName) · GPU cores: \(c.gpuCores)")
         lines.append("Ray tracing: \(c.supportsRayTracing ? "supported" : "unsupported (SSR fallback)")")
         lines.append("MetalFX upscaler: \(c.metalFXTemporal ? c.metalFXStatus : "unavailable (bilinear fallback)")")
+        lines.append("Neural super-resolution: \(c.srStatus)")
         lines.append("MetalFX frame interpolation: \(c.metalFXFrameInterpolator ? "supported" : "unavailable (RIFE fallback)")")
         lines.append("Frame generation: \(c.rifeStatus)")
         if let modelInfo = c.notes.last { lines.append(modelInfo) }

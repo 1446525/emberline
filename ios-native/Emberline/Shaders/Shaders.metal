@@ -474,6 +474,18 @@ fragment float4 ember_frame_copy_fragment(PostOut in [[stage_in]],
     return float4(srcTex.sample(s, in.uv).rgb, 1.0);
 }
 
+// Super-resolution presentation: samples `src` (the model's 2x output, or the low-resolution
+// internal frame before the first model result) inside `region` = (u0, v0, widthUV, heightUV)
+// and stretches it over the whole drawable. The region crops the model's 16:9 frame to the
+// drawable aspect.
+fragment float4 ember_neural_sr_present_fragment(PostOut in [[stage_in]],
+                                                 texture2d<float> src [[texture(0)]],
+                                                 constant float4 &region [[buffer(0)]]) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float2 uv = region.xy + clamp(in.uv, 0.0, 1.0) * region.zw;
+    return float4(src.sample(s, uv).rgb, 1.0);
+}
+
 fragment float4 ember_bloom_bright(PostOut in [[stage_in]],
                                    constant PostUniforms &post [[buffer(1)]],
                                    texture2d<float> sceneTex [[texture(0)]]) {
@@ -907,9 +919,9 @@ fragment float4 ember_bloom_composite(PostOut in [[stage_in]],
 // ===== Neural graphics passes =====
 
 // Motion-vector estimator: reconstructs the screen-space motion of each internal-resolution
-// pixel from its depth and the previous frame's view-projection. Output: rg32Float in pixels
-// (x, y), a = 1 when the reprojection is inside the screen and on a surface (valid history),
-// 0 otherwise. Used by the MetalFX temporal scaler and the denoiser.
+// pixel from its depth and the previous frame's view-projection. Output: rg16Float in input
+// pixels, current position to previous position (top-left origin). Used by the MetalFX
+// temporal scaler and the frame interpolator.
 struct MotionUniforms {
     float4x4 invCurrentViewProjection;   // inverse of the current frame's view-projection
     float4x4 prevViewProjection;         // previous frame's view-projection
@@ -933,7 +945,7 @@ kernel void ember_neural_motion(texture2d<float, access::read> depthTex [[textur
     float3 world = ember_world_from_clip(m.invCurrentViewProjection, ndc, depth);
     float4 prevClip = m.prevViewProjection * float4(world, 1.0);
     if (prevClip.w <= 1e-4) {
-        motionTex.write(float4(0.0, 0.0, 0.0, 0.0), gid);
+        motionTex.write(float2(0.0, 0.0), gid);
         return;
     }
     float2 prevNdc = prevClip.xy / prevClip.w;
@@ -943,7 +955,7 @@ kernel void ember_neural_motion(texture2d<float, access::read> depthTex [[textur
     float valid = (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) ? 1.0 : 0.0;
     float len = length(motionPx);
     if (len > size.x * 0.5) { valid = 0.0; motionPx = float2(0.0); }
-    motionTex.write(float4(motionPx, 0.0, valid), gid);
+    motionTex.write(float2(motionPx), gid);
 }
 
 // Neural detail reconstruction: contrast-adaptive sharpening (edge-stopping luma sharpen with

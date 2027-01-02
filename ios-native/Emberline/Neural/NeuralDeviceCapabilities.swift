@@ -28,12 +28,12 @@ enum NeuralDeviceCapabilities {
             let desc = MTLFXTemporalDenoisedScalerDescriptor()
             desc.inputWidth = 640; desc.inputHeight = 360
             desc.outputWidth = 1280; desc.outputHeight = 720
-            desc.colorTextureFormat = .bgra8Unorm
+            desc.colorTextureFormat = .bgra8Unorm_srgb
             desc.depthTextureFormat = .depth32Float
-            desc.motionTextureFormat = .rgba16Float
-            desc.outputTextureFormat = .bgra8Unorm
-            desc.diffuseAlbedoTextureFormat = .bgra8Unorm
-            desc.specularAlbedoTextureFormat = .bgra8Unorm
+            desc.motionTextureFormat = .rg16Float
+            desc.outputTextureFormat = .bgra8Unorm_srgb
+            desc.diffuseAlbedoTextureFormat = .bgra8Unorm_srgb
+            desc.specularAlbedoTextureFormat = .bgra8Unorm_srgb
             desc.normalTextureFormat = .rgba16Float
             desc.roughnessTextureFormat = .r8Unorm
             if MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device) {
@@ -47,10 +47,10 @@ enum NeuralDeviceCapabilities {
                 let desc = MTLFXTemporalScalerDescriptor()
                 desc.inputWidth = 640; desc.inputHeight = 360
                 desc.outputWidth = 1280; desc.outputHeight = 720
-                desc.colorTextureFormat = .bgra8Unorm
+                desc.colorTextureFormat = .bgra8Unorm_srgb
                 desc.depthTextureFormat = .depth32Float
-                desc.motionTextureFormat = .rg32Float
-                desc.outputTextureFormat = .bgra8Unorm
+                desc.motionTextureFormat = .rg16Float
+                desc.outputTextureFormat = .bgra8Unorm_srgb
                 if MTLFXTemporalScalerDescriptor.supportsDevice(device) {
                     metalFXOK = true
                     metalFXLabel = "MTLFXTemporalScaler supported (denoised unavailable)"

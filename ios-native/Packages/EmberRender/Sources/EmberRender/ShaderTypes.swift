@@ -124,6 +124,12 @@ public struct NeuralRenderParams {
     public var shadowQuality: Float = 1.0
     public var useRayTracing: Bool = false
     public var useFrameGen: Bool = false
+    /// True when the bundled Core ML super-resolution model produces the output frame: the
+    /// internal size is the model's 16:9 input shape and the renderer crops the result to the
+    /// drawable aspect.
+    public var useNeuralSR: Bool = false
+    /// Sub-pixel camera jitter in input pixels, range -0.5...0.5, Halton(2,3). Applied with the
+    /// MetalFX convention: projection NDC offset = -2 * jitter / internalSize.
     public var jitter: SIMD2<Float> = .zero
     public init() {}
 }
@@ -173,8 +179,22 @@ public protocol NeuralRenderHooks: AnyObject {
     /// encode extra GPU work such as MetalFX frame interpolation or a frame-generation capture
     /// pass into `commandBuffer`; the colour texture is the exact image being presented this frame.
     func neuralFrameGenInputs(_ inputs: NeuralFrameGenInputs, commandBuffer: MTLCommandBuffer)
+    /// Core ML super-resolution: the model input texture the renderer draws the low-resolution
+    /// frame into, or nil when the model is unavailable, paused, or busy.
+    func neuralSRCaptureTarget() -> MTLTexture?
+    /// Called right after the capture copy into the target texture was encoded.
+    func neuralSRSubmitCapture(commandBuffer: MTLCommandBuffer)
+    /// Newest completed super-resolution texture, or nil before the first result.
+    func neuralSRPresentTexture() -> MTLTexture?
+    /// Called after the present pass that samples the texture from `neuralSRPresentTexture`
+    /// was encoded, so the owner can keep that texture alive until the GPU is done.
+    func neuralSRPresented(commandBuffer: MTLCommandBuffer)
 }
 
 public extension NeuralRenderHooks {
     func neuralFrameGenInputs(_ inputs: NeuralFrameGenInputs, commandBuffer: MTLCommandBuffer) {}
+    func neuralSRCaptureTarget() -> MTLTexture? { nil }
+    func neuralSRSubmitCapture(commandBuffer: MTLCommandBuffer) {}
+    func neuralSRPresentTexture() -> MTLTexture? { nil }
+    func neuralSRPresented(commandBuffer: MTLCommandBuffer) {}
 }

@@ -24,17 +24,39 @@ extension NeuralRenderingEngine: NeuralRenderHooks {
             p.internalHeight = decision.internalHeight
             p.useTemporalScale = true
             p.useMetalFX = decision.useMetalFX
-            // Sub-pixel jitter for temporal accumulation (cancelled by the MetalFX scaler).
-            let j = temporal.nextJitter(scaleX: 2.0 / Float(max(decision.internalWidth, 1)),
-                                        scaleY: 2.0 / Float(max(decision.internalHeight, 1)))
-            temporal.setJitter(j)
-            p.jitter = j
+            // Sub-pixel jitter in input pixels (Halton, -0.5...0.5), used by MetalFX only. The
+            // renderer converts it to the projection offset and the MetalFX jitterOffset using
+            // Apple's convention. The Core ML super-resolution path does not jitter.
+            if decision.useMetalFX {
+                let j = temporal.nextJitter()
+                temporal.setJitter(j)
+                p.jitter = j
+            }
         }
         p.useDetail = decision.useNeuralDetail
         p.detailAmount = decision.detailAmount
         p.useAO = decision.ambientOcclusion
         p.useFrameGen = decision.useFrameGen
+        p.useNeuralSR = decision.useNeuralSR
         return p
+    }
+
+    // MARK: - Core ML super-resolution hooks
+
+    func neuralSRCaptureTarget() -> MTLTexture? {
+        superResolution.captureTarget()
+    }
+
+    func neuralSRSubmitCapture(commandBuffer: MTLCommandBuffer) {
+        superResolution.submitCapture(commandBuffer: commandBuffer)
+    }
+
+    func neuralSRPresentTexture() -> MTLTexture? {
+        superResolution.presentTexture()
+    }
+
+    func neuralSRPresented(commandBuffer: MTLCommandBuffer) {
+        superResolution.presented(commandBuffer: commandBuffer)
     }
 
     /// Renderer hook: the frame was committed. Record the real metrics.

@@ -43,8 +43,8 @@ enum UpscalerChoice: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .off: return "Off (native resolution)"
-        case .metalFX: return "MetalFX Temporal Denoised"
-        case .neural: return "Neural Super-Resolution"
+        case .metalFX: return "MetalFX Temporal"
+        case .neural: return "Neural Super-Resolution (PiperSR 2×)"
         }
     }
 }
@@ -166,6 +166,7 @@ struct NeuralCapabilityReport: Equatable {
     var osVersion: String = "—"
     var rifeStatus: String = "not loaded"
     var metalFXStatus: String = "not checked"
+    var srStatus: String = "not loaded"
     var rayTracingStatus: String = "not checked"
     var vtStatus: String = "not checked"
     var notes: [String] = []
